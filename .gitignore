@@ -1,5 +1,7 @@
 # Local environments and machine-specific datasets
 **/.venv/
+**/__pycache__/
+*.py[cod]
 **/nnUNet_raw/
 **/nnUNet_preprocessed/
 **/nnUNet_results/
@@ -60,6 +62,9 @@ id_ed25519*
 /小组作业3/coarse模型单病例测试_20261214/
 /小组作业3/CDR_工作区/09_云GPU训练指南.md
 /小组作业3/CDR_工作区/10_组员分工通知.md
+/小组作业3/GUI_工作区/data/
+/小组作业3/GUI_工作区/output/
+/小组作业3/GUI_工作区/logs/
 
 # Do not keep the obsolete PDR model copy
 小组作业2/PDR_工作区/口腔影像分割 2(1).sml2

@@ -1,0 +1,54 @@
+# Local environments and machine-specific datasets
+**/.venv/
+**/nnUNet_raw/
+**/nnUNet_preprocessed/
+**/nnUNet_results/
+**/cloud_stage/
+**/02_预测结果_ASCII/
+**/03_训练日志/
+**/04_评价结果/
+**/Dataset112_cloud.tar.gz
+
+# Medical images, labels, meshes, checkpoints, and intermediate arrays
+*.nii
+*.nii.gz
+*.mha
+*.stl
+*.pth
+*.pt
+*.pkl
+*.npz
+*.tar
+*.tar.gz
+*.zip
+*.rar
+*.7z
+*.log
+slurm-*.out
+slurm-*.err
+
+# Course/source PDFs and temporary Office lock files
+*.pdf
+~$*
+
+# Credentials, local secrets, and unrelated root-level coursework
+**/.env
+**/.env.*
+!**/.env.example
+**/secrets/
+**/credentials/
+*.pem
+*.ppk
+id_rsa*
+id_ed25519*
+/*.docx
+/*.md3
+/*.xml
+/个人作业-3/
+/个人作业-4/
+/个人作业-5/
+/作业2_李霁早 (1)/
+/新建文件夹/
+
+# Do not keep the obsolete PDR model copy
+小组作业2/PDR_工作区/口腔影像分割 2(1).sml2

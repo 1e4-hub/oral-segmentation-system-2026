@@ -40,6 +40,7 @@ tmpd = tempfile.mkdtemp(prefix="uni_")
 tmp = os.path.join(tmpd, "case_seg.nii.gz")
 shutil.copyfile(SEG, tmp)
 img = sitk.ReadImage(tmp)
+ORIGIN_XYZ = img.GetOrigin()
 arr = sitk.GetArrayFromImage(img)
 sp_xyz = img.GetSpacing()
 sp = (sp_xyz[2], sp_xyz[1], sp_xyz[0])
@@ -63,6 +64,10 @@ def build(mask):
     m = np.pad(mask, PAD, mode="constant", constant_values=0).astype(np.float32)
     m = ndimage.gaussian_filter(m, sigma=SIGMA, mode="nearest")
     v, f, _, _ = marching_cubes(m, level=0.5, spacing=sp, allow_degenerate=False)
+    # 坐标对齐：数组轴序 (Z,Y,X) → 影像物理坐标 (X,Y,Z)
+    v = v - np.array(PAD) * np.array(sp)                 # 扣掉 pad 偏移
+    v = v[:, ::-1] + np.array(ORIGIN_XYZ, dtype=float)   # 轴序反转 + origin
+    f = f[:, ::-1]                                        # 奇置换 → 反向绕向
     mesh = trimesh.Trimesh(vertices=v, faces=f, process=True)
     trimesh.repair.fix_normals(mesh)
     return mesh, filled

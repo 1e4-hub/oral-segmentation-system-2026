@@ -47,6 +47,7 @@ tmpd = tempfile.mkdtemp(prefix="seal_")
 tmp = os.path.join(tmpd, "case_seg.nii.gz")
 shutil.copyfile(SEG, tmp)
 img = sitk.ReadImage(tmp)
+ORIGIN_XYZ = img.GetOrigin()      # (ox, oy, oz)
 arr = sitk.GetArrayFromImage(img)                 # (Z, Y, X)
 sp_xyz = img.GetSpacing()                          # (sx, sy, sz)
 sp = (sp_xyz[2], sp_xyz[1], sp_xyz[0])             # 与数组轴 (Z,Y,X) 对齐
@@ -76,6 +77,10 @@ def to_mesh(mask, sigma):
     else:
         level = 0.5
     v, f, _, _ = marching_cubes(m, level=level, spacing=sp, allow_degenerate=False)
+    # 坐标对齐：marching cubes 给的是数组轴序 (Z,Y,X)，要转成影像物理坐标 (X,Y,Z)
+    v = v - np.array(PAD) * np.array(sp)                 # 扣掉 pad 偏移（Z,Y,X 空间）
+    v = v[:, ::-1] + np.array(ORIGIN_XYZ, dtype=float)   # 轴序反转 + 加 origin
+    f = f[:, ::-1]                                        # 奇置换 → 反向绕向
     mesh = trimesh.Trimesh(vertices=v, faces=f, process=True)
     trimesh.repair.fix_normals(mesh)
     return mesh

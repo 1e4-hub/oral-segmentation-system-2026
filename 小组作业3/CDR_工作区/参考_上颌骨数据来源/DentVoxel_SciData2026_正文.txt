@@ -1,0 +1,146 @@
+﻿A dental cone-beam computed tomography dataset with instance-level annotations of 38 anatomical structures | Scientific Data | Springer Nature Link
+Skip to main content
+Advertisement
+Log in
+Menu
+Find a journal
+Publish with us
+Track your research
+Search
+Saved research
+Cart
+Home
+Scientific Data
+Article
+A dental cone-beam computed tomography dataset with instance-level annotations of 38 anatomical structures
+Data Descriptor
+Open access
+Published:
+23 November 2026
+Cite this article
+You have full access to this open access article
+Download PDF
+Save article
+View saved research
+Scientific Data
+A dental cone-beam computed tomography dataset with instance-level annotations of 38 anatomical structures
+Download PDF
+You Zhou
+1
+,
+Yan Xu
+2
+,
+Basel Khalil
+1
+&
+…
+Mihai Tarce
+1
+Show authors
+1027
+Accesses
+Explore all metrics
+We’re sharing this article early to provide faster access to peer-reviewed, accepted research. It is citable and carries a permanent DOI. This version is subject to further edits and will be replaced automatically by the final Version of Record. All legal disclaimers apply.
+Abstract
+Cone-beam computed tomography (CBCT) is widely used in clinical dental diagnosis and treatment planning by providing high resolution spatial visualization of teeth, alveolar bone, and surrounding anatomical structures. High quality instance level annotated datasets are essential for advancing artificial intelligence driven dental imaging analysis. Therefore, we introduce DentVoxel, a dental CBCT dataset with instance-level annotations of 38 anatomical structures, including the maxilla, mandible, bilateral maxillary sinuses, bilateral mandibular canals, and 32 individual teeth labeled according to the FDI numbering system. All images and labels are provided in NIfTI format and are publicly available, providing an open resource for dental anatomical modeling, three dimensional instance segmentation, and AI-based CBCT analysis.
+Similar content being viewed by others
+Adults’ dental cone beam computed tomography images dataset for detecting and classifying missing teeth
+Article
+Open access
+07 April 2026
+Cone-Beam Computed Tomography in Dental Diagnostics
+Chapter
+© 2026
+Advances in CBCT for Dental Implantology: Trends in Assessment, Planning, and Monitoring
+Chapter
+© 2026
+Explore related subjects
+Discover the latest articles, books and news in related subjects, suggested using machine learning.
+Cone-beam computed tomography
+Endodontic files
+Dental equipment
+Dental Radiology
+Oral Anatomy
+Periapical radiographs
+Artificial Intelligence Applications in Dental Imaging
+Background & Summary
+With the advancement of digital technologies in modern medicine, digital dentistry has gradually become an important component in clinical diagnosis and treatment
+1
+,
+2
+,
+3
+,
+4
+. The primary aim is to efficiently acquire and accurately analyze the three-dimensional (3D) anatomical structures and related pathological information of the orofacial region, providing objective and reproducible evidence for clinical application. Cone-beam computed tomography (CBCT) has become an essential 3D imaging modality within dentistry. Compared with traditional two-dimensional (2D) radiographs, CBCT provides a favorable balance of radiation exposure, spatial resolution, and signal-to-noise ratio
+3
+. Through reconstruction, CBCT can display complex anatomical relationships in teeth, alveolar bone, and maxilla and mandible, making it suitable for evaluating bone volume, morphology, and the spatial positions of key anatomical structures
+5
+.
+The high quality images produced by CBCT significantly enhance diagnostic accuracy. On one hand, they help dentists precisely locate lesions and high risk anatomical structures to reduce surgical complications
+6
+. On the other hand, they support individualized treatment planning and enable quantitative pre- and post-treatment assessment, which facilitates evidence-based decision making and long term management
+7
+. Currently, CBCT is widely used in the diagnosis of root fractures and root canal morphology identification, orthodontic treatment planning, orthognathic and maxillofacial surgical assessment, presurgical dental implant planning and postoperative follow up, and imaging diagnosis of various maxillofacial diseases such as cysts, tumors, and developmental anomalies
+8
+,
+9
+.
+Driven by recent advances in deep learning and other artificial intelligence, medical image segmentation and computer assisted diagnosis are progressively advancing toward automated workflows
+10
+. For dental CBCT imaging, the identification and annotation of teeth and key anatomical structures traditionally rely heavily on dentists’ experience and spatial reasoning, resulting in substantial workload and considerable inter-observer variability. The introduction of deep learning models offers a new technical pathway to streamline this process
+11
+. Cui
+et al
+. proposed a fully automatic AI system, which performs tooth and jawbone segmentation in CBCT images via a two-stage strategy, demonstrating the clinical applicability of deep learning for image segmentation
+12
+. Zhou
+et al
+. proposed a hybrid segmentation framework that integrates SwinUNETR and Mamba. The method enables effective modeling of spatial relationships between teeth and adjacent anatomical structures, while maintaining important anatomical details under large field of view (FOV) conditions
+13
+. Although these methods achieve high segmentation accuracy on specific datasets, their generalizability remains limited and is sensitive to imaging parameters, scanner types, and population variability. To promote the clinical translation and broad adoption of deep learning in dental segmentation, high quality, standardized, and reproducible datasets are urgently needed as foundational support.
+Although several public dental imaging datasets exist, most focus on 2D images such as intraoral photographs, periapical radiographs, and panoramic X-rays, whereas datasets specifically designed for 3D dental CBCT remain few and small in scale
+14
+,
+15
+,
+16
+. This shortage is mainly related to the multiple challenges with building high quality 3D datasets. On one hand, 3D CBCT images contain extensive anatomical detail and sensitive personal information, requiring stricter ethical review and data protection procedures for acquisition and sharing, which complicates project approval. On the other hand, each CBCT acquisition typically consists of 300–500 image slices, capturing a large number of intraoral anatomical structures. Precise annotation of structures including teeth, maxilla and mandible demands extensive professional effort, resulting in high time and labor costs and challenges in maintaining consistency
+17
+. Table
+1
+summarizes the currently publicly available dental CBCT datasets which include annotations of dental structures. Moreover, most publicly available CBCT datasets often lack full annotations and support only coarse semantic segmentation (e.g., distinguishing tooth regions or mandibular canals), which is insufficient for multiclass anatomical identification and instance level segmentation research
+17
+,
+18
+,
+19
+,
+20
+. Achieving fine grained multilabel recognition of structures such as individual teeth, sinus and mandibular canals requires the construction of high quality, densely annotated 3D CBCT datasets.
+Table 1 Comparison of publicly available dental CBCT datasets with tooth annotations.
+Full size table
+A review of the existing literature indicates that publicly available dental CBCT datasets with multiclass instance annotations are extremely scarce, with ToothFairy2
+18
+being the most representative example (Table
+1
+). Built upon the original ToothFairy
+21
+dataset, ToothFairy2 further expands the anatomical coverage and is one of the most structurally comprehensive dental CBCT resources available. It includes 480 CBCT scans with annotations across 42 categories, including the maxilla, mandible, maxillary sinus, mandibular canal, teeth, bridges, crowns, implants, and airway. However, ToothFairy2 still exhibits clear limitations in usability and anatomical coverage. Among the 480 scans, only 63 were acquired with a larger FOV that covers part or all of the maxillary dentition (with or without segments of the sinus floor), while the remaining cases include only the mandibular region. It limits the application to full arch dentition and combined maxilla-mandible analysis. In addition, minor annotation omissions and occasional inconsistencies in label numbering were observed in some cases, which may limit its applicability for studies requiring high standardized annotations. Furthermore, all bridges, crowns, and implants in the dataset are labeled as single labels, making it impossible to distinguish restorations present on individual teeth and limiting tooth level statistical analysis. In regions with metal artifacts, the boundary between natural teeth and crowns is often difficult to recognize, which further increases the difficulty of precise annotation.
+Therefore, this study aims to construct and validate DentVoxel, an instance-level annotated public dental CBCT dataset, to support automatic segmentation, quantitative analysis, and downstream intelligent diagnostic tasks. The dataset contains 100 CBCT scans with voxel level instance segmentation labels covering 38 anatomical structures, including the maxilla, mandible, bilateral maxillary sinuses, bilateral mandibular canals, and individual teeth annotated according to the FDI numbering system. DentVoxel follows unified imaging acquisition protocols and a consistent labeling system. It provides an open, standardized CBCT dataset for developing and validating AI models for fine grained dental structure segmentation and related tasks, enabling real-world benchmarking in dental artificial intelligence.
+Methods
+DentVoxel was constructed through four steps, as illustrated in the Fig.
+1
+and described in detail below.
+Fig. 1
+Full size image
+DentVoxel dataset creation workflow.
+Ethics statement
+The data collection and research protocol of this study were approved by the Ethics Committee of Nanjing Drum Tower Hospital, affiliated with Nanjing University Medical School (Approval No.: 2024-302-01), and the Institutional Review Board of The University of Hong Kong/Hong Kong West Cluster (Approval No.: HKWC-2025-103). The requirement for written informed consent was waived ethics committee due to the retrospective nature of the study and the use of routinely acquired clinical imaging data. This study strictly adheres to the Declaration of Helsinki and relevant ethical guidelines to ensure the privacy and data security of research participants.
+Images acquisition
+CBCT scans from 100 patients who visited the Department of Stomatology, Nanjing Gulou Hospital between June 2019 and May 2024 were collected. To ensure data quality and the reliability of research outcomes, clear inclusion and exclusion criteria were established.
+Inclusion criteria: patients aged 18 years or older; dentition status as complete or partially edentulous; inclusion of patients with varied dental conditions and structural complexities, including different numbers of dental restorations, crowns, and implants; CBCT scan FOV must completely cover the maxillary and mandibular structures; and clear image quality providing fine 3Dl anatomical details.
+Exclusion criteria: fully edentulous patients; patients with a history of maxillofacial tumors, cysts, fractures, or recent trauma; patients with large scale bone defects or active inflammatory lesions causing significant changes to normal anatomical structures; poor image quality, such as significant metal artifacts, motion blur, or image reconstruction defects.
+Scan parameters
+All CBCT scans were acquired using the same device (NewTom Giano, CEFLA S.C., Verona, Italy) to ensure consistency and stability. All subjects were scanned using a fixed FOV of 13 cm × 10 cm to fully capture key anatomical structures, inclu

@@ -1,0 +1,20 @@
+# GUI 原型（P7 + P8）运行依赖
+# 说明：本文件保持"名字 + 下限"，便于跟进上游版本；
+#      实际验收用的精确版本记录在 requirements.lock.txt（由 pip freeze 生成）。
+#
+# 技术选型依据 CDR 文档《原型范围与系统微调》§6：
+#   GUI 框架 PySide6；3D 渲染 PyVista/VTK；影像读取 SimpleITK；异步 QThread（随 PySide6）。
+
+PySide6>=6.8
+pyvista>=0.44
+pyvistaqt>=0.11
+vtk>=9.3
+# NIfTI 读写优先用 nibabel：纯 Python I/O，Windows 中文路径可用
+# （SimpleITK 的 NIfTI 引擎在非 ASCII 路径上会失败，见 src/oral_segmentation/nifti.py）
+nibabel>=5.2
+SimpleITK>=2.4
+numpy>=1.26
+scipy>=1.11
+
+# 测试
+pytest>=8.0

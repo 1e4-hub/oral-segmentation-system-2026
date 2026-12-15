@@ -1,0 +1,13 @@
+# 本工作区（P7/P8 GUI 原型）本地产物 —— 不要提交
+#
+# 仓库根 .gitignore 已排除 logs/、data/、output/、.venv/ 与 __pycache__；
+# 这里再兜住 pytest 在受限环境下的临时/缓存产物：
+# 当系统临时目录不可写时，Python 的 tempfile 会回退到"当前目录"，
+# 于是会在本目录留下 pytest-cache-files-* / .pytest-tmp 之类的空目录。
+.pytest-tmp/
+pytest-cache-files-*/
+
+# 本地运行留证（截图、导出结果、测试日志）
+output/
+logs/
+data/

@@ -52,19 +52,24 @@ id_ed25519*
 /作业2_李霁早 (1)/
 /新建文件夹/
 /交接说明_HANDOFF.md
-/小组作业1/*
-!/小组作业1/训练工作区/
-/小组作业1/训练工作区/*
-!/小组作业1/训练工作区/00_脚本/
-/小组作业1/训练工作区/00_脚本/*
-!/小组作业1/训练工作区/00_脚本/13_prepare_cloud_dataset.py
+/assignment1/*
+!/assignment1/training_workspace/
+/assignment1/training_workspace/*
+!/assignment1/training_workspace/00_scripts/
+/assignment1/training_workspace/00_scripts/*
+!/assignment1/training_workspace/00_scripts/13_prepare_cloud_dataset.py
 /小组作业2/
-/小组作业3/coarse模型单病例测试_20261214/
-/小组作业3/CDR_工作区/09_云GPU训练指南.md
-/小组作业3/CDR_工作区/10_组员分工通知.md
-/小组作业3/GUI_工作区/data/
-/小组作业3/GUI_工作区/output/
-/小组作业3/GUI_工作区/logs/
+/assignment3/coarse_single_case_test_20261214/
+/assignment3/fine_single_case_test_20261216/
+/assignment3/cdr_workspace/09_云GPU训练指南.md
+/assignment3/cdr_workspace/10_组员分工通知.md
+/assignment3/gui_workspace/data/
+/assignment3/gui_workspace/output/
+/assignment3/gui_workspace/logs/
+/assignment3/gui_workspace/.pytest_cache/
+/assignment3/gui_workspace/.venv/
+/assignment1/training_workspace/00_scripts/__pycache__/
+/assignment3/cdr_workspace/__pycache__/
 
 # Do not keep the obsolete PDR model copy
 小组作业2/PDR_工作区/口腔影像分割 2(1).sml2

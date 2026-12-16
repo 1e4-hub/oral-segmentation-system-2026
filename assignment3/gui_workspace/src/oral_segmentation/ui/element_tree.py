@@ -68,7 +68,7 @@ class ElementTree(QtWidgets.QTreeWidget):
                         "",
                         "",
                         "该病例只有影像：元素显隐、网格与导出不可用；请放入规范 36 类 "
-                        "{case_id}_seg.nii.gz（0–36），或等待 P3 推理封装接入",
+                        "{case_id}_seg.nii.gz（0–36），或用「文件 → 用现有模型预测新病例…」生成",
                     ],
                 )
                 placeholder.setFlags(QtCore.Qt.ItemFlag.ItemIsEnabled)

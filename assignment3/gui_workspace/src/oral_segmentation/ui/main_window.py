@@ -164,6 +164,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.open_files_action.setShortcut(QtGui.QKeySequence("Ctrl+Shift+O"))
         self.open_files_action.triggered.connect(self._open_files)
 
+        self.predict_action = QtGui.QAction("用现有模型预测新病例…", self)
+        self.predict_action.setStatusTip(
+            "选择已脱敏的单个 .nii.gz，后台运行现有 coarse+fine 流程，生成并载入规范 36 类结果"
+        )
+        self.predict_action.triggered.connect(self._predict_new_case)
+
         self.demo_action = QtGui.QAction("载入合成演示数据", self)
         self.demo_action.setShortcut(QtGui.QKeySequence("Ctrl+D"))
         self.demo_action.setStatusTip("不读任何真实患者数据，用于查看界面与联调")
@@ -179,6 +185,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         file_menu.addAction(self.open_dir_action)
         file_menu.addAction(self.open_files_action)
+        file_menu.addAction(self.predict_action)
         file_menu.addAction(self.demo_action)
         file_menu.addSeparator()
         file_menu.addAction(self.export_action)
@@ -250,6 +257,7 @@ class MainWindow(QtWidgets.QMainWindow):
         toolbar = self.addToolBar("主工具栏")
         toolbar.setMovable(False)
         toolbar.addAction(self.open_dir_action)
+        toolbar.addAction(self.predict_action)
         toolbar.addAction(self.demo_action)
         toolbar.addSeparator()
         toolbar.addAction(self.navigate_action)
@@ -308,10 +316,21 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(
             f"口腔影像识别分割系统 · GUI 原型 v2（规范 36 类）— 病例 {session.case.case_id}"
         )
-        message = f"已载入病例 {session.case.case_id}：{session.status_text()}"
-        if str(session.case.meta.get("data_origin", "")).startswith("synthetic"):
+        case = session.case
+        prediction = case.meta.get("prediction") or {}
+        if prediction:
+            message = (
+                f"已载入预测病例 {case.case_id}（现有 coarse+fine 离线组合，需人工复核）："
+                f"{session.status_text()}"
+            )
+            flags = prediction.get("flag_messages") or prediction.get("flags") or []
+            if flags:
+                message += "　⚠ " + "；".join(str(v) for v in flags)
+        else:
+            message = f"已载入病例 {case.case_id}：{session.status_text()}"
+        if str(case.meta.get("data_origin", "")).startswith("synthetic"):
             message += "　⚠ 合成演示数据：仅用于查看界面与联调，不得用于任何精度结论"
-        warnings = session.case.meta.get("warnings") or []
+        warnings = case.meta.get("warnings") or []
         if warnings:
             message += "　提示：" + "；".join(warnings)
         self._set_status(message)
@@ -354,12 +373,41 @@ class MainWindow(QtWidgets.QMainWindow):
         """载入合成演示病例（不读任何真实患者数据）。"""
         self._load(lambda: pipeline.load_demo_case(), "生成合成演示病例…")
 
-    def _load(self, fn, label: str) -> None:
+    def _predict_new_case(self) -> None:
+        image_path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "选择待预测影像（已脱敏的单个 .nii.gz；DICOM 等原始输入由 P1 转换）",
+            self._last_dir,
+            "NIfTI (*.nii.gz)",
+        )
+        if not image_path:
+            return
+        self._last_dir = os.path.dirname(image_path)
+        self.predict_file(image_path)
+
+    def predict_file(self, image_path: str, predictor=None) -> FunctionWorker | None:
+        """后台运行现有 coarse+fine 流程，完成后把规范 36 类结果作为普通会话载入。"""
+        if self._busy:
+            self._set_status("已有任务在执行，请稍候…")
+            return None
+        prediction_root = os.path.join(self._output_root, "predictions")
+
+        def _task(progress=None):
+            return pipeline.predict_case(
+                image_path,
+                output_root=prediction_root,
+                predictor=predictor,
+                progress=progress,
+            )
+
+        return self._load(_task, "正在运行现有模型（coarse → fine → 逐牙清理/组合），请稍候…")
+
+    def _load(self, fn, label: str) -> FunctionWorker | None:
         def _done(case) -> None:
             session = pipeline.build_session(case)
             self.set_session(session)
 
-        self._run_worker(label, fn, _done)
+        return self._run_worker(label, fn, _done)
 
     # ==================================================================
     # 异步任务
@@ -648,6 +696,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 notice
                 + "<b>尚未载入病例</b><br><br>"
                 "快捷键：Ctrl+O 打开病例文件夹 · Ctrl+D 载入合成演示数据<br>"
+                "需要从影像开始？「文件 → 用现有模型预测新病例…」在后台运行已封装的 coarse+fine 流程<br>"
                 "V 浏览 · B 画笔 · E 橡皮 · Ctrl+Z 撤销 · M 重算网格 · R 重置三维视角 · Ctrl+E 导出<br><br>"
                 "当前接口基线 v2：规范 36 类（0 背景；1–32 逐颗 FDI 牙；33 上颌骨；"
                 "34 下颌骨；35/36 左右牙槽管）<br>"
@@ -657,6 +706,24 @@ class MainWindow(QtWidgets.QMainWindow):
             )
             return
         case = self.session.case
+        prediction = case.meta.get("prediction") or {}
+        prediction_html = ""
+        if prediction:
+            prediction_flags = prediction.get("flag_messages") or []
+            if prediction_flags:
+                flag_html = "<span style='color:#ff9e80'>⚠ " + "；".join(
+                    str(v) for v in prediction_flags
+                ) + "</span>"
+            else:
+                flag_html = (
+                    "已生成规范 36 类标签；未触发结构性空输出警告，"
+                    "但仍须人工复核，不代表精度达标。"
+                )
+            prediction_html = (
+                "<div style='color:#9ad0ff'><b>模型预测：</b>现有 coarse+fine 离线组合"
+                "（未经人工修正；33–36 仍来自 coarse，上颌骨/牙槽管不可靠）</div>"
+                f"<div>{flag_html}</div><br>"
+            )
         mode_text = {
             MODE_NAVIGATE: "浏览",
             MODE_BRUSH: f"画笔→{label_name(self._brush_label)}",
@@ -670,7 +737,8 @@ class MainWindow(QtWidgets.QMainWindow):
             for row in rows
         )
         self.info_box.setText(
-            f"<b>病例 {case.case_id}</b>（{case.shape[0]}×{case.shape[1]}×{case.shape[2]}，"
+            prediction_html
+            + f"<b>病例 {case.case_id}</b>（{case.shape[0]}×{case.shape[1]}×{case.shape[2]}，"
             f"间距 {'/'.join(f'{v:.2f}' for v in case.spacing)} mm）<br>"
             f"十字线 (z,y,x) = {self._crosshair}<br>"
             f"模式：{mode_text}　画笔半径 {self._brush_radius} 体素<br>"
@@ -704,6 +772,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.hide_all_button.setEnabled(can_edit)
         self.open_dir_action.setEnabled(not self._busy)
         self.open_files_action.setEnabled(not self._busy)
+        self.predict_action.setEnabled(not self._busy)
         self.demo_action.setEnabled(not self._busy)
 
     def set_startup_notice(self, message: str) -> None:
@@ -721,7 +790,9 @@ class MainWindow(QtWidgets.QMainWindow):
             "口腔影像识别分割系统 · 桌面 GUI 原型（P7 结果呈现 + P8 交互与流程）\n\n"
             "· 三视图切片 + 三维网格 + 分元素显隐 + 画笔修正（撤销 ≥20 步）+ 导出\n"
             "· 数据接口遵循《GUI 接口与文件目录约定》v2（CaseModel、规范 36 类统一输出）\n"
-            "· 推理（P3）与预处理（P2）尚未接入：当前只读已分割好的规范 36 类 seg.nii.gz\n\n"
+            "· P3 已封装现有流程：可在文件菜单对已脱敏的单个 .nii.gz 运行 coarse+fine 离线组合"
+            "（需配置外部 nnU-Net 环境），结果仍载入为普通规范 36 类病例\n"
+            "· P2 自定义预处理、DICOM 导入与壁厚/自交验证尚未接入；模型精度以验证报告为准\n\n"
             + DISCLAIMER,
         )
 

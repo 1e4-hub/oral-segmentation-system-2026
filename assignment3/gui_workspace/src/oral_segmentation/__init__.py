@@ -7,7 +7,7 @@
 ========  ==============================  =====================================
 P1       影像导入适配（FU1.2 + FU1.3）    :mod:`oral_segmentation.loader`
 P2       预处理流水线（FU2.1 + FU2.2）    **尚未接入**（属郑东旭，本轮不做）
-P3       推理服务封装（FU2.3）            **尚未接入**（属李霁早，本轮不做）
+P3       推理服务封装（FU2.3）            :mod:`oral_segmentation.inference`（现有 coarse+fine 流程封装）
 P4       元素提取与落盘（FU2.4）          :mod:`oral_segmentation.extract`
 P5       诊断参考计算（客观测量）         :mod:`oral_segmentation.metrics`
 P6       导出与可打印性校验（FU3.1/3.2）  :mod:`oral_segmentation.exporter`
@@ -22,7 +22,7 @@ P8       交互与流程（元素树 + 修正 + 导出）:mod:`oral_segmentation
 
 from __future__ import annotations
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 from .case_model import (  # noqa: F401
     BACKGROUND,

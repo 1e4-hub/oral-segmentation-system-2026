@@ -4,16 +4,20 @@
 
 这是桌面 GUI 原型的协作根目录。**P7（结果呈现）与 P8（交互与流程）已实现，
 于 2026-12-16 将基线升级到接口 v2：原生适配规范 36 类统一输出**（32 个 FDI 牙位
-各自独立 + 上颌骨/下颌骨/左右牙槽管）。见文末「本轮实现情况」与
+各自独立 + 上颌骨/下颌骨/左右牙槽管）。**同日 P3 已封装现有预测流程**：在外部 nnU-Net
+环境运行已训练的 coarse+fine，经确定性清理/映射/覆盖生成 uint8 规范 36 类 NIfTI，
+再由既有 P1/GUI 基线作为普通 `CaseModel` 载入（文件 →「用现有模型预测新病例…」）。
+这不是新的端到端联合模型，也不包含 P2 自定义预处理/DICOM 导入。见文末「本轮实现情况」与
 [环境与启动](./docs/environment_and_startup.md)；其余模块的完成度以
 [接口与文件目录约定](./docs/interface_and_file_layout.md) 与 CDR 文档为准，未验证的功能仍不得对外承诺。
 
 > **兼容性提醒（v1 → v2）**：v1 的 coarse 0–5 已停用。旧标签 2/3/4/5 是上颌骨/下颌骨/
 > 左右牙槽管，在 v2 里数值 2/3/4/5 却是 FDI 12/13/14/15 四颗牙；两套口径数值重叠、
 > 无法自动判定。**不要直接把旧 coarse `*_seg.nii.gz` 交给 v2 GUI**，请改用规范 36 类
-> 统一输出（如 `../fine_single_case_test_20261216/ToothFairy2F_023_unified36_seg.nii.gz`，位于工作区未入库）
-> 或使用 v1 历史提交。当前真实病例的统一文件由 fine 逐牙预测与 coarse 非牙预测组合，
-> 不是单一端到端 36 类模型；其中上颌骨、牙槽管质量仍以原报告为准，不可靠。
+> 统一输出（由 GUI 预测入口生成，或使用已归档的统一文件）；v2 不自动识别旧口径文件。
+> 当前预测封装仍为 fine 逐牙 + coarse 非牙的离线组合，不是单一端到端 36 类模型；
+> 70 例验证显示下颌骨较稳、逐牙病例间不稳、上颌骨与右牙槽管不可靠，详见
+> `../unified36_validation_report.md`。
 
 开始开发前先读 [接口与文件目录约定](./docs/interface_and_file_layout.md)（**v2**）。该文档整理
 `CaseModel`、模块边界、规范 36 类标签语义和病例文件布局；修改公共字段或标签口径前，
@@ -36,13 +40,16 @@ gui_workspace/
 │     ├─ exporter.py             # P6：STL/分元素导出 + 水密性校验
 │     ├─ session.py              # GUI 会话对象（网格缓存、显隐、笔刷、导出）
 │     ├─ undo.py                 # P8：画笔修正的撤销/重做（≥20 步）
-│     ├─ pipeline.py             # 后端串联，对外唯一入口 run(case_dir)
+│     ├─ inference.py            # P3：现有 coarse+fine 流程封装（外部 nnU-Net 子进程、确定性组合、校验/报告）
+│     ├─ pipeline.py             # 后端串联：run(case_dir) 读取已有标签；predict_case(...) 调 P3 并返回 CaseModel
 │     ├─ synthetic.py            # 合成演示数据（不接触真实患者影像）
 │     └─ ui/                     # P7/P8：主窗口、三视图切片、3D 网格、元素树、测量导出面板
 ├─ tests/                        # pytest：全部使用合成数据
 ├─ requirements.txt              # 依赖清单
 ├─ requirements.lock.txt         # 实机验证过的精确版本（pip freeze）
 ├─ run_gui.py                    # 一键启动脚本
+├─ scripts/predict_case.py       # 无界面调用 P3 封装（需本机配置外部 nnU-Net 环境）
+├─ trainers/nnUNetTrainer_ClassBalancedTooth.py  # fine 自定义 trainer 类定义（经 nnUNet_extTrainer 加载；不含权重）
 ├─ data/                         # 本地输入，仅存放获准使用的数据
 ├─ output/                       # 本地病例处理结果
 └─ logs/                         # 本地运行日志
@@ -71,20 +78,23 @@ GUI 技术基线为 PySide6 + PyVista/VTK；长耗时任务放到 `QThread`，�
 | 右三维网格（PyVista/VTK 嵌入 Qt、分元素显隐、剖切；逐牙+下颌骨不透明，骨/管半透明） | 已实现 | `src/oral_segmentation/ui/view3d.py`（剖切入口在主工具栏） |
 | 画笔/橡皮修正 + 撤销重做（默认 50 步，满足 SSR-4.6 ≥20 步；画笔可选全部 36 个前景标签） | 已实现 | `src/oral_segmentation/ui/slice_view.py`、`ui/main_window.py`、`undo.py` |
 | 底部客观测量与导出按钮（逐元素 STL、`metrics.json`、校验报告） | 已实现；支持仅导出选中的单颗牙 key（如 `tooth_43`），无 `teeth.stl` | `src/oral_segmentation/ui/metrics_panel.py`、`exporter.py`、`session.py` |
-| 异步任务（载入/提网格/导出走 QThread，界面不卡死） | 已实现 | `src/oral_segmentation/ui/workers.py` |
+| 异步任务（载入/预测/提网格/导出走 QThread，界面不卡死） | 已实现；预测进度回调在取消时抛异常并终止nnU-Net子进程 | `src/oral_segmentation/ui/workers.py`、`inference.py` |
+| **P3 现有预测流程封装**（coarse 5 类 + fine 32 牙位 → 清理/映射/覆盖 → 规范 36 类） | 已实现并核验：外部 nnU-Net 子进程适配、随附自定义 trainer 供 fine 载入、ASCII 暂存/Unicode 输出、标签/几何回读校验、保留原始两路预测与报告、已有输出保护、无牙等复核标记；GUI 文件菜单/工具栏入口与 CLI。真实推理证据与边界见 [环境与启动](./docs/environment_and_startup.md) §12 | `src/oral_segmentation/inference.py`、`pipeline.py`、`scripts/predict_case.py`、`trainers/` |
 | 一键启动 + 合成演示数据 | 已实现；合成体模含全部 36 个独立前景标签（仅流程演示，不真实解剖/精度结论） | `run_gui.py`、`src/oral_segmentation/synthetic.py` |
-| 自动化测试 | 已通过：**107 项 = 106 通过 + 1 跳过**（跳过项为非 ASCII 路径用例） | `tests/` |
-| 真实病例核验 | 已通过：环境装配、测试、合成 demo；真实 `ToothFairy2F_023` + 规范 36 类统一输出（逐牙来自 fine，骨/管来自 coarse） | [环境与启动](./docs/environment_and_startup.md) §11 |
+| 自动化测试 | ASCII 检出：**132 通过**；中文父目录工作副本：**132 项 = 131 通过 + 1 跳过**（见环境文档 §12）。`test_inference.py`（25 项）用假后端覆盖编排/边界，不需 GPU/权重；`test_ui_smoke.py` 覆盖菜单/后台线程到会话载入 | `tests/` |
+| 真实病例核验 | GUI 读取已有统一标签、P1→P6 已通过（§11）。本轮 P3 真实 `ToothFairy2F_023`：在 RTX 5060 本机用外部 nnU-Net 依次跑 coarse 与 fine，生成规范 36 类并经 CLI 与 GUI 后台入口验收；结果仅流程走通，**不是精度验收**（准确证据/耗时/差异见 [环境与启动](./docs/environment_and_startup.md) §12） | [环境与启动](./docs/environment_and_startup.md) §11–§12 |
 
 最短验证路径（在 `gui_workspace` 下运行）：
 
 ```powershell
 .\.venv\Scripts\python.exe run_gui.py --demo          # 载入合成演示数据看界面
-.\.venv\Scripts\python.exe -m pytest tests -q         # 跑测试（106 通过 / 1 跳过）
+.\.venv\Scripts\python.exe -m pytest tests -q         # 跑测试（ASCII 检出 132 通过；中文工作副本 131 通过 / 1 跳过）
 .\.venv\Scripts\python.exe scripts\verify_demo.py     # 无界面走查 + 导出物校验
+.\.venv\Scripts\python.exe scripts\predict_case.py --image D:\path\case001_0000.nii.gz  # P3 真实推理（需本机环境配置）
 ```
 
-**实现边界与医疗边界只维护一处**：[环境与启动](./docs/environment_and_startup.md) §7（当前实现边界：P2/P3 未接入、
-只读已分割的规范 36 类 seg、自交与最小壁厚未验证）与 §8（医疗边界与免责声明）。
+**实现边界与医疗边界只维护一处**：[环境与启动](./docs/environment_and_startup.md) §7（当前实现边界：P2 自定义预处理/DICOM
+尚未接入；P3 只封装现有外部 nnU-Net 流程并接受单个 `.nii.gz`；自交与最小壁厚未验证）与 §8（医疗边界与免责声明）；
+P3 详细接口与输入输出见 [接口与文件目录约定](./docs/interface_and_file_layout.md) §3.1/§4。
 **可逐颗选择/导出是接口能力，不等于每颗牙都有可靠临床精度；上颌骨、牙槽管仅可视化。**
-评审时不要把这些未接入的项或未承诺的精度当成已完成。
+评审时不要把尚未验证的精度/仍属 P1/P2 的模块当成已完成。

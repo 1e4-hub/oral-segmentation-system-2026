@@ -58,6 +58,11 @@ id_ed25519*
 !/assignment1/training_workspace/00_scripts/
 /assignment1/training_workspace/00_scripts/*
 !/assignment1/training_workspace/00_scripts/13_prepare_cloud_dataset.py
+!/assignment1/training_workspace/00_scripts/23_postprocess_tooth_predictions.py
+!/assignment1/training_workspace/00_scripts/24_evaluate_nifti_predictions.py
+!/assignment1/training_workspace/00_scripts/25_compose_unified36.py
+!/assignment1/training_workspace/00_scripts/26_evaluate_unified36_predictions.py
+!/assignment1/training_workspace/00_scripts/27_self_test_unified36.py
 /小组作业2/
 /assignment3/coarse_single_case_test_20261214/
 /assignment3/fine_single_case_test_20261216/

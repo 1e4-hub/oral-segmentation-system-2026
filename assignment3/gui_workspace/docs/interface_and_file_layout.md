@@ -88,15 +88,24 @@ PRINTABLE_ELEMENTS = TOOTH_LABELS + (34,)  # 三维不透明突出显示；不�
 | 模块 | 输入 | 输出 / 交接约定 |
 |---|---|---|
 | P1 `loader.py` | NIfTI 单文件/目录；DICOM 序列可选 | 创建 `CaseModel`，按规范 36 类校验（未知值警告，`strict_labels` 时报错）；提供体素数组和完整几何信息，坏文件明确报错 |
-| P2 `preprocess.py` | `CaseModel` | 与训练一致的覆盖率检查、0.30 mm 重采样和强度归一化；返回可复现结果 |
-| P3 `inference.py` | 预处理后的 `(Z,Y,X)` 影像 | 进程内推理，返回同形状**规范 36 类**标签（0–36，语义见 §2；当前 P3 尚未接入，GUI 先读离线统一结果）；提供进度与取消能力，不调用命令行子进程 |
+| P2 `preprocess.py` | `CaseModel` | **尚未实现（郑东旭）**：计划做与训练一致的覆盖率检查、0.30 mm 重采样，输出可复现 `CaseModel`。当前 P3 未调用该模块；P3 需要的输入边界见 §3.1 |
+| P3 `inference.py` | 已脱敏的单个 `.nii.gz` 文件（当前实现适配器） | **已封装现有流程（v2.1，2026-12-16）**：`Unified36Predictor.predict(image_path, output_dir, ...)` 在外部 nnU-Net 环境子进程中运行既有 coarse+fine，做逐牙清理/映射/覆盖后返回规范 36 类产物；`pipeline.predict_case(...) -> CaseModel` 再按既有 P1/GUI 基线载入。支持进度/取消并保留日志；**这是文件级、跨进程的流程封装，不是进程内联合推理库**，详见 §3.1 |
 | P4 `extract.py` | `CaseModel.seg` | 按标签提取结构（每个 FDI 牙位及 33–36 各为独立掩膜/网格），登记生成路径到 `paths` |
 | P5 `metrics.py` | 影像、标签和 spacing | 逐元素返回可 JSON 序列化的客观指标，写入 `metrics` 并保存 `metrics.json` |
 | P6 `exporter.py` / `mesh_check.py` | 选中标签及几何信息 | 按 `ELEMENT_KEYS` 导出独立 `tooth_<FDI>.stl` / 非牙 `.stl`，单位 mm、比例 1:1；校验失败时明确阻止交付（水密≠临床精度） |
 | P7/P8 `ui/` | `CaseModel` 和 pipeline 信号 | 展示切片/网格，读写 selection 和可编辑 seg；编辑操作支持撤销/重做 |
-| pipeline | `case_dir` | 对外统一入口按分工通知约定为 `run(case_dir) -> CaseModel`；错误需记录并反馈给 GUI |
+| pipeline | `case_dir` / 待预测 `.nii.gz` | 原入口 `run(case_dir) -> CaseModel` 不变；新增 `predict_case(image_path, output_dir=None, output_root=None, case_id=None, predictor=None, progress=None, overwrite=False) -> CaseModel` 供 GUI/P3 使用；错误回传 GUI |
 
-除 `run(case_dir)` 和上述数据字段外，各模块函数名及可选参数属于实现细节。若要改变返回类型、轴顺序或公共字段，先提接口变更，不要由单个模块自行破坏兼容性。
+除 `run(case_dir)`、`predict_case(...)` 和上述数据字段外，各模块函数名及可选参数属于实现细节。若要改变返回类型、轴顺序或公共字段，先提接口变更，不要由单个模块自行破坏兼容性。
+
+### 3.1 P3 现有预测封装的实现边界（2026-12-16 对齐 GUI v2）
+
+- **流程**：`[已脱敏 .nii.gz] → coarse(Dataset113, 5类) → fine(Dataset115, 32牙位) → 清理/映射/组合 → uint8 规范36类 NIfTI → 既有 loader/run → CaseModel → GUI`。两模型权重与固定组合规则不是新训练的端到端模型；统一后的 `seg` 仍是唯一 GUI 输入，P4–P8 无需改标签语义。
+- **执行方式**：真实 nnU-Net 权重/torch 位于独立训练环境（不属于 GUI 的 `.venv` 和 Git 仓库）；适配器以**外部 Python 子进程**调用 nnU-Net 的正式 CLI 入口，通过 `FunctionWorker`/`QThread` 从界面异步调度，主线程不推理。原接口草案中“进程内推理、不调用子进程”尚未实现，待后续将推理后端内嵌或独立服务化后另行评审；当前文档以本实机实现为准。
+- **路径/运行配置**：模型与外部 Python 路径由未入库的本机 `logs/inference.local.json` 或 `ORAL_SEG_NNUNET_*` 环境变量给出（示例见 `environment_and_startup.md` §12）。nnU-Net 只读写 ASCII 暂存区；最终产物由 nibabel 写入病例目录（可含中文父目录）。**本机配置与权重不随仓库分发**，其他机器须按实际路径配置。fine 的扩展权重需要同名自定义 trainer 类 `nnUNetTrainer_ClassBalancedToothExtended`：类定义随 GUI 放在 `trainers/nnUNetTrainer_ClassBalancedTooth.py`（不含权重），由适配器经 `nnUNet_extTrainer` 传给 nnU-Net 子进程；可用 `nnunet_ext_trainer`（JSON）/`ORAL_SEG_NNUNET_EXT_TRAINER`/`--ext-trainer` 覆盖目录。
+- **输入边界**：仅接受单个可读 `.nii.gz`、三维、有限值、含物理 affine；不做 DICOM 序列读取/转换（归 P1），不调用 P2 自定义预处理，不改变输入张量灰度/大小；预处理、归一化由 nnU-Net 按其训练计划在推理子进程内执行。正式输入应是 P1/P2 输出的已脱敏 NIfTI（保留 HU、正确几何）；如 P2 输出在内存中的 `CaseModel` 或自定义重采样数组，当前适配器尚不直接消费，需先落盘为 `_0000.nii.gz` 并经联合验收。
+- **校验与失败**：启动前检查 Python/目录/权重/自定义 trainer 目录及类定义；组合前验证两路预测形状与 affine 对齐、coarse 标签 0–5、fine 标签 0–32；写出后回读验证 `uint8`、0–36、形状/affine/数组一致。子进程非零退出给出日志尾部和路径；取消/异常终止子进程并写报告状态。已存在非空输出目录默认拒绝，GUI 自动新建唯一目录。
+- **结果质量提示**：`meta['prediction']` 记录来源/模型配置/标记；`quality.flags=["NO_TEETH_PREDICTED"]` 表示清理后无任何逐牙标签、界面醒目提示需人工复核。标记仅结构性检查，不是诊断、精度验收或可打印许可。无该标记不等于结果正确；尤其 33–36 仍来自 coarse，质量限制见 [70 例统一 36 类批量核验报告](../../unified36_validation_report.md) 与单病例记录。
 
 推理、影像读取/预处理等耗时任务通过 worker/`QThread` 执行。UI 线程只更新界面；完成、失败、进度和取消通过 Qt 信号交接，错误应给出可读提示并保留诊断日志。
 
@@ -124,6 +133,12 @@ output/
    └─ mask_patches.json          # 仅在有医师画笔修正时生成，记录可追溯补丁
 ```
 
+- **P3 预测产物**（`output/predictions/<case_id>_prediction[_时间戳]/`，或显式 `--out` 的目录，均被 `.gitignore` 排除）：
+  - `{case_id}_0000.nii.gz`：输入影像的字节副本（重命名成病例目录规约）；
+  - `{case_id}_seg.nii.gz`：最终规范 36 类 uint8 统一标签，与输入同形状/几何；可由 `pipeline.run`/GUI 作为普通病例重新载入；
+  - `raw/coarse/{case_id}.nii.gz`、`raw/fine/{case_id}.nii.gz`：未修改的两路模型原始输出，供追溯/误差分析；
+  - `prediction_report.json`：模型/规则、清理与覆盖统计、耗时、输入/输出哈希、`quality.flags/flag_messages`、成功/失败状态；`inference.log`：子进程原始日志（失败时保留）；
+  - 这些是预测中间/最终产物，不替代用户在 GUI 中修改后导出的 `output/{case_id}/mesh/...`。
 - 输入通道使用 nnU-Net 约定后缀 `_0000.nii.gz`；例如 `case001_0000.nii.gz`。
 - `{case_id}_seg.nii.gz` 与输入保持相同空间几何，标签值为 **0–36**，含义严格按 §2；如果输入是旧版 coarse 0–5，写出的也不得冒充规范结果，须先取得/生成规范 36 类预测。
 - **每个前景标签对应一个独立 STL**，文件名由 `ELEMENT_KEYS` 决定：32 个牙位为 `tooth_11`…`tooth_48`，非牙为 `maxilla/mandible/canal_left/canal_right`；不再有合并类 `teeth.stl`，也不再把牙齿导成 `label_1.stl` 等回退名。`session.export(out_dir, elements=[...])` 的 `elements` 参数使用这些 key（如 `["tooth_43", "mandible"]`）。

@@ -1,23 +1,30 @@
-"""后端串联：GUI 的统一入口 ``run(case_dir) -> CaseModel``。
+"""后端串联：GUI 的统一入口 ``run(case_dir) -> CaseModel`` 与现有模型预测入口。
 
-对应接口文档 §3 的 pipeline 约定：对外唯一入口是 ``run(case_dir)``，
-错误要记录并反馈给 GUI。原型当前的实现边界（接口基线 v2）：
+对应接口文档 §3 的 pipeline 约定，错误要记录并反馈给 GUI。原型当前边界：
 
 * **已接入**：读取已分割好的规范 36 类 ``{case_id}_seg.nii.gz``（32 个 FDI
   逐牙标签 + 上颌骨/下颌骨/左右牙槽管），并做导入校验与客观测量；
   旧版 coarse 0–5 与 v2 数值重叠但语义不同，必须经显式转换/重新预测后才能载入；
-* **未接入**：P3 推理封装（李霁早）与 P2 预处理。缺标签时**明确报错**，
+* **P3 现有流程已封装**：:func:`predict_case` 调用 :mod:`oral_segmentation.inference`，
+  在外部 nnU-Net 环境中运行已训练的 coarse + fine、执行既定的逐牙主连通域清理与
+  规范 36 类组合，最后仍通过 P1 读取规范标签并返回普通 :class:`CaseModel`。
+  这是对**既有两模型离线流程**的封装，不是端到端联合训练的新模型；
+* **未接入**：P2 自定义预处理（DICOM 导入、覆盖率检查、外部重采样等由 P1/P2
+  负责）。预测只接受已脱敏的单个 ``.nii.gz``。缺标签时 ``run`` 仍**明确报错**，
   而不是给空数组装作成功（接口文档 §1 的硬要求）。
 """
 
 from __future__ import annotations
 
 import os
+import time
 
 from . import loader as loader_module
 from .case_model import CaseModel
 from .metrics import compute_metrics
 from .session import CaseSession
+
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 class PipelineUnavailable(RuntimeError):
@@ -45,8 +52,8 @@ def run(
             "该病例还没有分割结果，无法进入三视图/3D 展示：\n"
             f"  目录：{case_dir}\n"
             "  期望文件：{case_id}_seg.nii.gz\n"
-            "  推理封装（P3，李霁早）尚未接入本原型，请先放入规范 36 类（0–36）的 seg 文件，"
-            "或改用 --demo 载入合成演示数据。"
+            "  请先放入规范 36 类（0–36）的 seg 文件，或在 GUI「文件 → 用现有模型预测新病例…」"
+            "运行已封装的 coarse+fine 流程（先完成运行环境配置），也可改用 --demo 载入合成演示数据。"
         )
     return open_files(
         files["image_path"],
@@ -90,3 +97,82 @@ def load_demo_case(case_id: str = "demo001", with_metrics: bool = True) -> CaseM
 def build_session(case: CaseModel, undo_limit: int = 50, max_triangles: int = 1_500_000) -> CaseSession:
     """把病例包成 GUI 会话对象。"""
     return CaseSession(case, undo_limit=undo_limit, max_triangles=max_triangles)
+
+
+def _reserve_prediction_dir(output_root: str, case_id: str) -> str:
+    """为 GUI 的新预测保留一个新的空目录，不覆盖已有输出/人工修正。"""
+    os.makedirs(output_root, exist_ok=True)
+    base = f"{case_id}_prediction"
+    candidate = os.path.join(output_root, base)
+    if not os.path.exists(candidate):
+        os.makedirs(candidate)
+        return candidate
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    for index in range(1, 1000):
+        suffix = stamp if index == 1 else f"{stamp}_{index}"
+        candidate = os.path.join(output_root, f"{base}_{suffix}")
+        if not os.path.exists(candidate):
+            os.makedirs(candidate)
+            return candidate
+    raise PipelineUnavailable("无法为预测结果分配新的输出目录，请清理 output/predictions 后重试。")
+
+
+def predict_case(
+    image_path: str,
+    output_dir: str | None = None,
+    output_root: str | None = None,
+    case_id: str | None = None,
+    predictor=None,
+    progress=None,
+    overwrite: bool = False,
+) -> CaseModel:
+    """P3 现有模型封装入口：已脱敏 NIfTI → coarse+fine → 规范 36 类 ``CaseModel``。
+
+    * ``output_dir`` 指定时写入该病例目录（非空目录默认拒绝，除非 ``overwrite=True``）；
+      否则在 ``output_root``（默认 ``<GUI_工作区>/output/predictions``）下保留一个新的
+      ``{case_id}_prediction[_时间戳]`` 目录，避免覆盖先前结果或人工修正。
+    * ``predictor`` 可注入 :class:`oral_segmentation.inference.Unified36Predictor`（测试用）。
+    * ``progress(percent, message)`` 可取消：回调抛异常时底层会终止 nnU-Net 子进程并清理暂存。
+    * 返回的仍是既有 P1/GUI 的普通 :class:`CaseModel`；输出固定在统一命名空间 0–36，
+      所有公开字段/标签语义不变。模型/环境限制记录在 ``meta['prediction']`` 与报告里。
+    """
+    from .inference import InferenceConfig, Unified36Predictor
+
+    if predictor is None:
+        predictor = Unified36Predictor(InferenceConfig.from_env())
+    if output_dir is None:
+        if output_root is None:
+            output_root = os.path.join(PROJECT_ROOT, "output", "predictions")
+        if case_id is None:
+            case_id = loader_module.derive_case_id(image_path)
+        output_dir = _reserve_prediction_dir(output_root, case_id)
+        overwrite = False
+    result = predictor.predict(
+        image_path, output_dir, case_id=case_id, progress=progress, overwrite=overwrite
+    )
+    case = open_files(result.image_path, result.seg_path, case_id=result.case_id)
+    quality = result.report.get("quality") or {}
+    prediction = {
+        "source": "existing_coarse_fine_offline",
+        "status": result.report.get("status"),
+        "flags": list(quality.get("flags") or []),
+        "flag_messages": list(quality.get("flag_messages") or []),
+        "notes": list(quality.get("notes") or []),
+        "output_dir": result.output_dir,
+        "report_path": result.report_path,
+        "elapsed_seconds": (result.report.get("timings_seconds") or {}).get("total"),
+        "models": result.report.get("models"),
+    }
+    case.meta["data_origin"] = "model_prediction:existing_coarse+fine_offline"
+    case.meta["prediction"] = prediction
+    # 供界面进一步追溯的产物路径；不改变公共核心字段
+    case.paths.update(
+        {
+            "prediction_case_dir": result.output_dir,
+            "prediction_seg": result.seg_path,
+            "prediction_report": result.report_path,
+            "prediction_raw_coarse": result.coarse_raw_path,
+            "prediction_raw_fine": result.fine_raw_path,
+        }
+    )
+    return case

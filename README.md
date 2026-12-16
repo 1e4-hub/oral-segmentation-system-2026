@@ -5,14 +5,16 @@
 ## 当前基线
 
 - coarse 模型已完成 5 类训练，并在患者级留出测试集上评测；合并牙齿 Dice 约 0.908，下颌骨 Dice 约 0.979。它不能区分单颗牙；统一 36 类输出中的 33–36（上颌骨、下颌骨、左右牙槽管）仍来自 coarse。
-- fine 牙齿模型采用牙列 ROI + 按牙位均衡采样后完成 600 epoch 训练，输出 0–32（32 个 FDI 牙位）。验证集标准宏平均 Dice：原始 0.651953 → 每牙仅保留最大连通域（最大块 <500 体素则清空）后 **0.727534**；单病例 `ToothFairy2F_023` 逐牙均值 0.966022。该例统一 36 类文件（fine 牙齿覆盖 coarse 非牙输出）仅作单例核验：下颌骨较好，上颌骨与牙槽管（尤其右侧）仍弱，不能视为端到端全自动模型或临床精度承诺。详见 [云训练准备](./cloud_training_preparation.md) 及工作区 `fine_single_case_test_20261216/`。
-- GUI 原型已适配**规范 36 类统一输出**（1–32 FDI 逐牙独立可选/可导出，33–36 非牙独立元素）；三视图、3D、元素树、画笔修正、撤销重做、客观测量与导出均已实现，真实 `ToothFairy2F_023` 合成/真实走查通过；**缺 P2 预处理与 P3 推理封装**，当前只读已分割的 `{case_id}_0000.nii.gz` + `{case_id}_seg.nii.gz`。详见 [GUI 环境与启动](./assignment3/gui_workspace/docs/environment_and_startup.md) §11。
+- fine 牙齿模型采用牙列 ROI + 按牙位均衡采样后完成 600 epoch 训练，输出 0–32（32 个 FDI 牙位）。验证集标准宏平均 Dice：原始 0.651953 → 每牙仅保留最大连通域（最大块 <500 体素则清空）后 **0.727534**；仅在 GT 存在该牙的病例上平均 0.859225，但逐病例不稳（个别严重失败/空输出）。单病例 `ToothFairy2F_023` 逐牙均值 0.966022 只属示例，不能代表总体。
+- **规范 36 类离线组合已固化为可复现脚本并在同 70 例验证集批量核验**：下颌骨 Dice **0.9795** 稳定；上颌骨在含参考标注 22 例中仅 **0.4762**（标准口径 0.1497，且 48 例无参考时仍输出）；左/右牙槽管 **0.5801 / 0.1124**，右管不可用。骨/牙槽管短板来自 coarse，fine 覆盖不是根因。统一输出合法、几何一致；**固定同一组原始预测时，组合与写出独立重跑的文件/数组哈希一致、逐体素相同**，真实 GPU 原始模型重跑本身则可能出现极少量数值差异（P3 实测见 [环境与启动 §12](./assignment3/gui_workspace/docs/environment_and_startup.md)）。它仍是 **coarse + fine 离线组合，不是端到端全结构模型**，不能作临床精度承诺。详见 [70 例统一 36 类批量核验报告](./assignment3/unified36_validation_report.md)、[云训练准备](./cloud_training_preparation.md) 及工作区 `fine_single_case_test_20261216/`。
+- GUI 原型已适配**规范 36 类统一输出**（1–32 FDI 逐牙独立可选/可导出，33–36 非牙独立元素）；三视图、3D、元素树、画笔修正、撤销重做、客观测量与导出均已实现，真实 `ToothFairy2F_023` 合成/真实走查通过。**P3 已封装现有 coarse+fine 流程（v2.1，非新模型）**：GUI「文件 → 用现有模型预测新病例…」或 `scripts/predict_case.py` 在配置好的外部 nnU-Net 环境依次运行两模型，清理/映射/覆盖后写出规范 36 类 NIfTI 与预测报告，再由原 GUI 基线载入；真实单病例已在 RTX 5060 走通 CLI 与 GUI 后台入口；两路真实原始输出经独立脚本复算与封装结果完全一致，但同权重重复推理有极少量 GPU 数值差异，不能承诺整个推理逐字节复现。仍**缺 P2 自定义预处理/DICOM**，推理只接受已脱敏 `.nii.gz`；权重与本机配置不入库。详见 [GUI 环境与启动](./assignment3/gui_workspace/docs/environment_and_startup.md) §12 与 [接口边界](./assignment3/gui_workspace/docs/interface_and_file_layout.md) §3.1。
 - 医疗边界不变：仅下颌骨列入可靠输出，上颌骨与牙槽管标"仅可视化、精度未承诺"；界面常驻免责声明，不做病变识别、诊断或治疗建议；水密性等可打印性问题逐例如实报告。
 
 ## 推荐阅读
 
 - [项目协作说明](./project_collaboration.md)：项目范围、当前事实与协作约定。
 - [云训练准备](./cloud_training_preparation.md)：数据包校验、已跑的一次云训练结果、下一次训练的改法与退路。
+- [统一 36 类 70 例批量核验报告](./assignment3/unified36_validation_report.md)：离线组合规则与工具、分牙位/骨/牙槽管指标、失败病例、确定性与下一步建议。
 - [GUI 原型工作区](./assignment3/gui_workspace/README.md)：本地开发目录、模块分工与实现边界。
 - [GUI 环境与启动](./assignment3/gui_workspace/docs/environment_and_startup.md)：装依赖、启动命令、操作说明、实跑核验记录。
 - [GUI 接口与文件目录约定](./assignment3/gui_workspace/docs/interface_and_file_layout.md)：`CaseModel`、模块交接、标签语义和病例文件布局。

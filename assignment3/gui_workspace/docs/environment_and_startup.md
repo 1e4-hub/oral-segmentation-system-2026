@@ -22,10 +22,13 @@ gui_workspace/
 │  ├─ exporter.py             # P6 STL/分元素文件导出 + 水密性校验
 │  ├─ undo.py                 # P8 画笔修正的撤销/重做（≥20 步）
 │  ├─ session.py              # GUI 会话对象（网格缓存、显隐、笔刷、导出）
-│  ├─ pipeline.py             # 后端串联，对外入口 run(case_dir)
+│  ├─ inference.py            # P3：现有 coarse+fine 封装（外部 nnU-Net 子进程、组合、校验、报告）
+│  ├─ pipeline.py             # run(case_dir) 读已有标签；predict_case(...) 调 P3 返回 CaseModel
 │  ├─ synthetic.py            # 合成演示数据（不接触真实患者影像）
 │  └─ ui/                     # P7 三视图 + 3D、P8 元素树/面板/异步
-├─ tests/                     # pytest：合成数据，不依赖真实病例
+├─ scripts/predict_case.py    # P3 无界面推理入口
+├─ trainers/nnUNetTrainer_ClassBalancedTooth.py  # fine 自定义 trainer 类定义（不含权重）
+├─ tests/                     # pytest：合成数据，不依赖真实病例/GPU
 ├─ data/ output/ logs/        # 本地目录（.gitignore 已排除）
 ```
 
@@ -122,7 +125,7 @@ output/{case_id}/
 ## 6. 测试与命令行工具
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests -v          # 107 项 = 106 通过 + 1 跳过（非 ASCII 路径用例）
+.\.venv\Scripts\python.exe -m pytest tests -v          # 当前 132 项：中文父目录 131 通过 + 1 跳过；ASCII 检出 132 通过（§12）
 .\.venv\Scripts\python.exe scripts\write_demo_case.py  # 生成规范 36 类合成演示病例到 data\demo001
 .\.venv\Scripts\python.exe scripts\export_case.py --case-dir data\demo001   # 无界面导出
 .\.venv\Scripts\python.exe scripts\export_case.py --case-dir data\demo001 --elements tooth_11,tooth_43,mandible
@@ -142,11 +145,12 @@ output/{case_id}/
 | 项 | 状态 |
 |---|---|
 | 读入**已分割**的规范 36 类 `{case_id}_seg.nii.gz`（0–36）→ 三视图 + 3D + 元素树 + 修正 + 导出 | **已实现并测试**：32 牙位逐颗独立，33–36 非牙分类映射；共 36 元素 |
-| P2 预处理（0.30 mm 重采样、覆盖率判定） | **未接入**（属郑东旭；本原型直接读已预处理的数据） |
-| P3 推理封装（coarse/fine 权重） | **未接入**（属李霁早）；缺 seg 时 import 会**明确报错**，不会假装成功；GUI 只读离线传入的统一结果 |
+| P2 自定义预处理（DICOM 输入、0.30 mm 外部重采样、覆盖率判定） | **未接入**（属郑东旭）；当前 P1 只读已脱敏 NIfTI，P3 把单个 `.nii.gz` 交给 nnU-Net 内部预处理，未调用 `preprocess.py`。P2 计划输出可复现 `CaseModel`；是否/如何与 nnU-Net 内置强度归一化衔接仍待联合验收，勿静默重复归一化或改写几何 |
+| P3 现有预测流程封装（coarse/fine 权重） | **已封装并核验（2026-12-16，证据见 §12）**：GUI「文件 → 用现有模型预测新病例…」/ `pipeline.predict_case` / `scripts/predict_case.py` 在外部 nnU-Net 子进程跑既有 coarse+fine，清理与组合后生成规范 36 类 NIfTI 并载入；需本机配置权重所在外部环境（不入库）。fine 的 `nnUNetTrainer_ClassBalancedToothExtended` 定义由仓库随附 `trainers/` 经 `nnUNet_extTrainer` 提供，权重仍从 `nnunet_results` 读取。仅接受已脱敏单个 `.nii.gz`；不做 DICOM 解析/自定义 0.3 mm 重采样（P1/P2 尚未接入）；不是端到端联合模型，也不是进程内推理库。缺 seg 且不调用预测时 import 仍**明确报错** |
 | 旧版 coarse 0–5 直接输入 | **不再支持为默认口径**；与 v2 数值重叠无法自动识别，旧文件需重新预测/显式转换或查看 v1 历史版本 |
 | 逐颗牙独立选择/显隐/导出 | **已实现**：32 个独立元素、独立 STL；不表示每个牙位都达到临床精度 |
-| 逐牙/骨/管精度 | **由模型验证决定，不是 GUI 保证**：GUI 仍仅对下颌骨标“承诺精度”，牙齿标“精度因牙位而异、不作临床精度承诺”，33/35/36 仅可视化 |
+| 逐牙/骨/管精度 | **由模型验证决定，不是 GUI 保证**：GUI 仍仅对下颌骨标“承诺精度”，牙齿标“精度因牙位而异、不作临床精度承诺”，33/35/36 仅可视化。70 例验证：逐牙标准宏平均 .728/仅存在牙平均 .859 且病例间不稳；上颌骨有标注例均值 .476 且无故输出；左/右牙槽管 .580/.112；统一 36 类不是整体达标 |
+| P3 结构化复核标记 | 已实现 `NO_TEETH_PREDICTED`（清理后无任何牙标签时界面/报告提示）；只表示空输出风险，**无标记不等于正确**，也不作诊断或精度验收 |
 | 网格自交、最小壁厚检查 | **未实现**，`check_report.json` 里标为「未验证」 |
 | 打印执行（FU3.3）、口扫采集（FU1.1） | 设计保留，不在原型范围 |
 
@@ -156,9 +160,8 @@ output/{case_id}/
 
 - `RELIABLE` 仅包含 `34`（下颌骨）；上颌骨、左右牙槽管（33/35/36）标“仅可视化、精度未承诺”。
 - 32 个牙位是独立标签，可单独选择/导出，但**仅表示接口能力**，不代表逐牙精度均已可靠或可临床使用。
-- 当前真实统一示例的骨/管部分来自 coarse 预测：该单例上颌骨 Dice 0.7438、下颌骨 0.9791、
-  左/右牙槽管 0.5901 / 0.0933，牙槽管（尤其右）不可用于避让或临床决策；逐牙部分来自修正后的
-  fine 预测（单例均 Dice 0.96602；70 例原始/后处理平均 Dice 0.65195 / 0.72753，均非临床定稿）。
+- 当前预测封装的骨/管部分来自 coarse：历史单例 F_023 上颌骨 Dice 0.7438、下颌骨 0.9791、
+  左/右牙槽管 0.5901 / 0.0933，不能代表总体。70 例验证上颌骨仅 GT 标注 22 例均值 0.4762（标准口径 0.1497，且 48 例无标注时也输出）、下颌骨 0.9795、左/右牙槽管 0.5801 / 0.1124（右管 70/70 例 <0.5）。牙槽管（尤其右）不可用于避让或临床决策；逐牙来自 fine 清理后预测（F_023 单例均 Dice 0.96602；70 例原始/后处理标准平均 Dice 0.65195 / 0.72753），存在个别空输出/错位/误报病例，均非临床定稿。详见 [70 例统一 36 类批量核验报告](../../unified36_validation_report.md)。
 
 ## 9. 与接口文档 v2 §4 的同步
 
@@ -257,3 +260,34 @@ pyvistaqt 0.14.1 / numpy 2.5.5 / scipy 1.18.1 / nibabel 5.5.0 / SimpleITK 2.5.8 
 - P4/P6 为真实病例成功写出 **36 个独立 STL**：`tooth_11…tooth_48` 与 `maxilla/mandible/canal_left/canal_right`；本轮真实 GUI 启动、三视图/元素树/三维渲染窗口截图成功（主窗口 2520×1928、三维 788×1362，统计均为有内容）；自交/最小壁厚仍未验证。
 - **水密性如实报告**：本病例 36 个元素中 21 个当前二值等值面水密（19 颗牙 + 左右牙槽管）、15 个非水密（13 颗牙 + 上颌骨/下颌骨）；`check_report.json` 总体不声称可交付，需后续封口/修网格，不属本次标签适配范围。
 - **模型质量没有因 GUI 更新而改变**：牙的 Dice 与骨/牙槽管限制见 `../fine_single_case_test_20261216/test_notes.md`；其中牙槽管（尤其右）弱，应仅作查看。测试脚本只读取该真实病例作离线核验，未把它写入自动化测试或提交到仓库。
+
+## 12. P3 现有预测流程封装核验（2026-12-16，v2.1）
+
+> 当前有效的 P3 核验。本节证明**流程能跑通且产物符合规范 36 类**，不证明临床精度，也不把 GPU 推理说成逐字节可复现。
+
+**自动化测试（合成数据/假后端，不加载权重、不启动 GPU）**：中文父目录工作副本 `pytest tests -q` → **131 passed, 1 skipped**；全 ASCII 检出用同一已装依赖的 Python 3.13 解释器、在该检出目录运行 → **132 passed**（原先仅中文父目录跳过的非 ASCII 路径用例在 ASCII 检出实际通过）。新增 25 项 `test_inference.py` 覆盖组合规则、配置/随附 trainer 预检、保护已有输出、Unicode 最终写出、回读及几何失败、两阶段编排、失败/取消、无牙标记、自动唯一目录与 `CaseModel` 交接；`test_ui_smoke.py` 的预测用例走主窗口预测动作与 QThread（假后端），验证状态提示和可继续编辑。
+
+**运行环境**：GUI `.venv` 不安装 torch/nnU-Net；外部训练环境的 Python 与本机 `D:\nnunet_tf2\results` 中已有权重才是真实推理后端，均不入库。本机配置放在被 Git 忽略的 `logs/inference.local.json`（字段示例；按各自环境填写）：
+
+```json
+{
+  "_note": "仅本机配置，不提交；路径必须指向实际存在的外部环境与 nnU-Net 数据根",
+  "nnunet_python": "<外部训练环境>/Scripts/python.exe",
+  "nnunet_results": "D:/nnunet_tf2/results",
+  "nnunet_raw": "D:/nnunet_tf2/raw",
+  "nnunet_preprocessed": "D:/nnunet_tf2/preprocessed",
+  "device": "cuda"
+}
+```
+
+**首次失败与修复（部署时需知道）**：coarse 使用内置 `nnUNetTrainer`，本机实跑正常；fine 的最终权重由扩展自定义 trainer 训练，首次在另一训练环境推理时报 `Could not find requested nnunet trainer nnUNetTrainer_ClassBalancedToothExtended`，失败的 `prediction_report.json` 正确标为 `failed` 且保留已成功的原始 coarse。nnU-Net 支持 `nnUNet_extTrainer` 外部搜索目录，因此把训练工作区的原始自定义类定义随 GUI 放入 `trainers/nnUNetTrainer_ClassBalancedTooth.py`（仅训练类源码、不含权重）；适配器为子进程设置 `nnUNet_extTrainer`，未改系统 site-packages。默认即用随附目录，`nnunet_ext_trainer`/`ORAL_SEG_NNUNET_EXT_TRAINER`/`--ext-trainer` 可覆盖。其他机器仍需正确的外部 nnU-Net 版本、权重与预处理目录。启动前预检会检查 trainer 目录存在且包含所需类名；类是否可导入、构造及权重兼容最终由真实推理验证。
+
+**真实案例实跑（ToothFairy2F_023；图像 274×410×410、0.30 mm、int16；本机 RTX 5060，CUDA，未启 low-vram）**：
+
+1. **CLI 真实端到端成功**：用已装 GUI 依赖的同一 Python 3.13 解释器（位于原工作副本的 `.venv`；本机 ASCII 检出未重复建环境）调用 `scripts/predict_case.py --image <原始病例目录>\ToothFairy2F_023_0000.nii.gz --out <本地 ASCII 输出目录>`；真实推理使用的是外部训练环境的 nnU-Net 与权重，不是 GUI `.venv`。报告 `status="completed"`：coarse 98.4 s、fine 117.0 s（真实两模型依次运行）、组合约 14.7 s、进程内合计 231.1 s；CLI 总墙钟 247.8 s（还含外部进程结束后 P1 读入/指标等）。输入字节副本与原图一致；最终 `{case_id}_seg.nii.gz` 为 uint8、`(Z,Y,X)=(274,410,410)`、取值 0–36 全部合法，前景标签 1–36 全部出现，`quality.flags=[]`（该病例不是空牙输出；无标记不等于准确）。报告输出的文件 SHA-256 `6ff21cb7b49bbd975fa32594bd96bb38e2a97408de4853b48ee418a27b7bf3a0` 与实际文件一致。
+2. **独立复算组合一致**：把该次保留的 `raw/coarse` 与 `raw/fine` 交给独立的 SimpleITK 脚本 `assignment1/training_workspace/00_scripts/25_compose_unified36.py`（仓库根路径），再与封装最终数组比较：**0 体素差异**。封装内组合是既有规则的代码实现，不是新训练；gzip 写出器不同会导致文件字节哈希不同，比较应以数组/几何为准。
+3. **GUI 真实后台入口成功**：在真实 `MainWindow` 调用 `predict_file(真实影像)`（与菜单动作最终槽函数相同；文件对话框选择和点击动作由冒烟测试覆盖），由 `FunctionWorker/QThread` 调真实 `pipeline.predict_case`；为无人工干预验收使用 **offscreen 且关闭原生 VTK 三维窗口**（本轮验证会话装配/状态/三视图，不新增真实 3D 渲染证据；历史 GUI 三维渲染见 §11）。自动新建 `<GUI 工作区>/output/predictions/ToothFairy2F_023_prediction/`，后台期间界面进度心跳正常，完成后 worker 结束、动作重新可用。载入真实 `CaseModel`：`data_origin=model_prediction:existing_coarse+fine_offline`、预测状态 `completed`、`flags=[]`、uint8、`(274,410,410)`、36 个前景元素；状态栏显示「已载入预测病例 ToothFairy2F_023（现有 coarse+fine 离线组合，需人工复核）」，信息区显示模型来源、33–36 仍来自 coarse 及验证边界。没有模态错误；主窗口截图留存于未入库的本地 `D:\nnunet_tf2\eval\p3_real_verify_20261216\gui_real_predicted.png`（2500×1209）。报告 coarse 99.2 s、fine 116.1 s、组合 14.6 s、进程内合计 231.1 s；从后台启动到会话可用的墙钟 264.5 s。最终文件 SHA-256 `4c811ce1f80a2b4eefae868efb1095c5d52372e491e0cb8f1545427d6e5710cd` 与报告一致；GUI 原始两路输出同样经独立脚本复算，与封装最终数组 **0 体素差异**。
+
+**复跑差异必须如实说明**：两次真实运行都成功且标签稳定，但原始模型重跑并非逐体素相同：CLI 与 GUI 的原始 coarse 相差 79 体素、原始 fine 相差 148 体素，最终统一标签相差 210 体素（约 366 万前景体素，前景硬 Dice≈0.999974）。CLI 最终数组与此前归档的历史统一文件相比差 225 体素（硬 Dice≈0.999972），GUI 相比差 231 体素（≈0.999971）；新 raw coarse 与此前归档的原始 coarse 也有 87 体素差异。原因很可能是 GPU 推理/TTA 的浮点非确定性，未进一步隔离；因此**封装只保证“固定原始预测 → 清理/组合/标签写入”的确定性，不保证重新跑原始模型得到相同字节哈希或完全相同体素**。这属于数值波动提示，不应当作精度结论；单病例历史 Dice 也不等同于新一次运行的精确重算值。
+
+**未由此验证的事项**：P2 自定义预处理/DICOM 输入仍不存在于当前封装；仅实测单个 ToothFairy2 NIfTI 和合成自动测试，未验证人工在文件对话框选文件的真实点击流程、真实 GPU OOM 回退或大样本临床精度。`--low-vram` 的 `--not_on_device` 传参存在于实现/测试范围，未在真实显存不足场景实跑。权重、患者影像、原始预测和报告证据均留在未入库的工作/评估目录，不进入 Git。

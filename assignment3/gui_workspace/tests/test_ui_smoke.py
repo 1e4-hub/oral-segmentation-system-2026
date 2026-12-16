@@ -378,3 +378,66 @@ def test_close_while_worker_runs_does_not_crash(qapp, session, case_tmp):
     QtWidgets.QApplication.processEvents()
     assert not worker.isRunning()
     assert not window.isVisible()
+
+
+def test_main_window_offers_prediction_action_and_loads_predicted_case(qapp, case_tmp, monkeypatch):
+    """P3 已封装：GUI 必须有可发现的入口，经后台线程预测后按普通 CaseModel 会话显示。"""
+    import time
+
+    from oral_segmentation import pipeline as pipeline_module
+    from oral_segmentation.synthetic import make_synthetic_case
+
+    calls = []
+
+    def fake_predict_case(image_path, output_root=None, predictor=None, progress=None, **kwargs):
+        calls.append((image_path, output_root, predictor))
+        if progress is not None:
+            progress(5, "模拟 coarse+fine 推理…")
+            progress(100, "模拟完成")
+        case = make_synthetic_case(case_id="predcase", shape=SMALL, with_metrics=True)
+        case.meta["data_origin"] = "model_prediction:existing_coarse+fine_offline"
+        case.meta["prediction"] = {
+            "source": "existing_coarse_fine_offline",
+            "status": "completed",
+            "flags": ["NO_TEETH_PREDICTED"],
+            "flag_messages": ["清理后没有任何牙齿标签（1–32）；请人工复核输入与结果。"],
+            "notes": ["仅供原型查看/复核，不代表精度达标。"],
+        }
+        return case
+
+    monkeypatch.setattr(pipeline_module, "predict_case", fake_predict_case)
+
+    window = MainWindow(session=None, output_dir=str(case_tmp))
+    window.show()
+    assert window.predict_action.isEnabled()
+    assert "预测新病例" in window.predict_action.text()
+    # 通过真实菜单动作入口（文件对话框选一个路径）驱动异步流程
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *args, **kwargs: (str(case_tmp / "predcase_0000.nii.gz"), "NIfTI (*.nii.gz)"),
+    )
+    window._predict_new_case()
+    worker = window._worker
+    assert worker is not None and window._busy
+    assert window.predict_action.isEnabled() is False
+    deadline = time.time() + 10
+    while window._busy and time.time() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.02)
+    QtWidgets.QApplication.processEvents()
+    assert not window._busy
+    assert len(calls) == 1 and calls[0][0].endswith("predcase_0000.nii.gz")
+    assert calls[0][1] == os.path.join(str(case_tmp), "predictions")
+    assert window.session is not None and window.session.case.case_id == "predcase"
+    assert sorted(window.session.case.element_values()) == list(range(1, 37))
+    status = window.statusBar().currentMessage()
+    assert "已载入预测病例" in status and "coarse+fine" in status
+    assert "没有任何牙齿标签" in status
+    info = window.info_box.text()
+    assert "模型预测" in info and "没有任何牙齿标签" in info and "33–36 仍来自 coarse" in info
+    assert window.predict_action.isEnabled()
+    # 预测结果仍是普通可编辑/可导出的规范 36 类会话（不绕过现有 GUI 基线）
+    window._on_visibility(34, False)
+    assert not window.session.case.is_label_visible(34)
+    window.close()

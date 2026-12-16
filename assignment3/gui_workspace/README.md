@@ -17,7 +17,8 @@
 > 统一输出（由 GUI 预测入口生成，或使用已归档的统一文件）；v2 不自动识别旧口径文件。
 > 当前预测封装仍为 fine 逐牙 + coarse 非牙的离线组合，不是单一端到端 36 类模型；
 > 70 例验证显示下颌骨较稳、逐牙病例间不稳、上颌骨与右牙槽管不可靠，详见
-> `../unified36_validation_report.md`。
+> `../unified36_validation_report.md`。当前两枚权重的公开下载、校验与配置方式见
+> [权重接入说明](../../model_weights_integration.md)（GitHub Release `coarse-fine-unified36-v1.0`；权重不进入 Git 或 GUI 虚拟环境）。
 
 开始开发前先读 [接口与文件目录约定](./docs/interface_and_file_layout.md)（**v2**）。该文档整理
 `CaseModel`、模块边界、规范 36 类标签语义和病例文件布局；修改公共字段或标签口径前，

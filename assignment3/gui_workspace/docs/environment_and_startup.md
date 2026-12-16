@@ -267,7 +267,7 @@ pyvistaqt 0.14.1 / numpy 2.5.5 / scipy 1.18.1 / nibabel 5.5.0 / SimpleITK 2.5.8 
 
 **自动化测试（合成数据/假后端，不加载权重、不启动 GPU）**：中文父目录工作副本 `pytest tests -q` → **131 passed, 1 skipped**；全 ASCII 检出用同一已装依赖的 Python 3.13 解释器、在该检出目录运行 → **132 passed**（原先仅中文父目录跳过的非 ASCII 路径用例在 ASCII 检出实际通过）。新增 25 项 `test_inference.py` 覆盖组合规则、配置/随附 trainer 预检、保护已有输出、Unicode 最终写出、回读及几何失败、两阶段编排、失败/取消、无牙标记、自动唯一目录与 `CaseModel` 交接；`test_ui_smoke.py` 的预测用例走主窗口预测动作与 QThread（假后端），验证状态提示和可继续编辑。
 
-**运行环境**：GUI `.venv` 不安装 torch/nnU-Net；外部训练环境的 Python 与本机 `D:\nnunet_tf2\results` 中已有权重才是真实推理后端，均不入库。本机配置放在被 Git 忽略的 `logs/inference.local.json`（字段示例；按各自环境填写）：
+**运行环境**：GUI `.venv` 不安装 torch/nnU-Net；外部训练环境的 Python 与已解压的两模型权重才是真实推理后端。本节首次核验使用本机 `D:\nnunet_tf2\results` 中的权重；当前 P3 默认调用的同一组 coarse `checkpoint_best.pth` + fine `checkpoint_final.pth` 及推理配置现已通过 GitHub Release [`coarse-fine-unified36-v1.0`](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-fine-unified36-v1.0) 分发（仍不进入 Git，也不随 GUI `.venv` 打包）。下载校验、解压结构及配置步骤见 [仓库权重接入说明](../../../model_weights_integration.md)，发布包自身的真实推理验收见本节 12.1。本机配置放在被 Git 忽略的 `logs/inference.local.json`（字段示例；按各自环境填写）：
 
 ```json
 {
@@ -290,4 +290,8 @@ pyvistaqt 0.14.1 / numpy 2.5.5 / scipy 1.18.1 / nibabel 5.5.0 / SimpleITK 2.5.8 
 
 **复跑差异必须如实说明**：两次真实运行都成功且标签稳定，但原始模型重跑并非逐体素相同：CLI 与 GUI 的原始 coarse 相差 79 体素、原始 fine 相差 148 体素，最终统一标签相差 210 体素（约 366 万前景体素，前景硬 Dice≈0.999974）。CLI 最终数组与此前归档的历史统一文件相比差 225 体素（硬 Dice≈0.999972），GUI 相比差 231 体素（≈0.999971）；新 raw coarse 与此前归档的原始 coarse 也有 87 体素差异。原因很可能是 GPU 推理/TTA 的浮点非确定性，未进一步隔离；因此**封装只保证“固定原始预测 → 清理/组合/标签写入”的确定性，不保证重新跑原始模型得到相同字节哈希或完全相同体素**。这属于数值波动提示，不应当作精度结论；单病例历史 Dice 也不等同于新一次运行的精确重算值。
 
-**未由此验证的事项**：P2 自定义预处理/DICOM 输入仍不存在于当前封装；仅实测单个 ToothFairy2 NIfTI 和合成自动测试，未验证人工在文件对话框选文件的真实点击流程、真实 GPU OOM 回退或大样本临床精度。`--low-vram` 的 `--not_on_device` 传参存在于实现/测试范围，未在真实显存不足场景实跑。权重、患者影像、原始预测和报告证据均留在未入库的工作/评估目录，不进入 Git。
+**未由此验证的事项**：P2 自定义预处理/DICOM 输入仍不存在于当前封装；仅实测单个 ToothFairy2 NIfTI 和合成自动测试，未验证人工在文件对话框选文件的真实点击流程、真实 GPU OOM 回退或大样本临床精度。`--low-vram` 的 `--not_on_device` 传参存在于实现/测试范围，未在真实显存不足场景实跑。患者影像、原始预测和报告证据均留在未入库的工作/评估目录，不进入 Git；公开权重只通过上述 Release 资产发布。
+
+### 12.1 发布包独立验收（2026-12-16）
+
+用发布载荷（打包前的独立 ASCII 暂存目录，脱离本机原 `results`；zip 打包后重新解压到另一目录，核对 11 个文件与暂存载荷逐字节/哈希一致，CRC 与整体 SHA-256 通过）作推理验证：仅将 `ORAL_SEG_INFERENCE_CONFIG` 指向测试 JSON，把 `nnunet_results` 设为该载荷根、`nnunet_raw`/`nnunet_preprocessed` 设为两个空目录，并显式 `--ext-trainer` 指向载荷自带 `trainers/`。使用同一外部环境与 `scripts/predict_case.py` 对 `ToothFairy2F_023` 真实运行：**CLI 退出码 0，报告 `status="completed"`、`flags=[]`**；coarse 98.2 s、fine 115.5 s、组合/写出 11.8 s（进程内合计 226.6 s），CLI 总墙钟 242.9 s；最终 `uint8 (274,410,410)`、0.30 mm、前景标签 1–36 全部出现，文件 SHA-256 `82fc13c6cc5dfda2fcaa0c2053380c3a508c1823a8e766617242a0aac754dbe4`。这验证发布权重、配置和自定义 trainer 自包含可推理（单病例、单环境）；空 `raw/preprocessed` 只表示此推理流程不需原始训练数据，P2 自定义预处理仍不存在。详细接入步骤见 [权重接入说明](../../../model_weights_integration.md)。

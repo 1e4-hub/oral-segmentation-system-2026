@@ -23,7 +23,7 @@
 1. 先阅读 [GUI 原型工作区](./assignment3/gui_workspace/README.md) 和 [接口与文件目录约定](./assignment3/gui_workspace/docs/interface_and_file_layout.md)。
 2. GUI 范围以 [原型范围与系统微调](./assignment3/cdr_workspace/08_prototype_scope_and_system_tailoring.md) 为准；系统级责任见 [RACI](./assignment3/cdr_workspace/04_prototype_roles_and_raci.md)，近期任务见 [组员下一步行动指南](./assignment3/cdr_workspace/10_next_steps_guide.md)。
 3. 需求、模型指标、模型权重发生变化时，同步更新来源文件和状态说明，不用未经复核的目标值替代实测结果。
-4. 训练数据与患者预测通过经小组确认的私有存储分发；coarse 权重通过 [GitHub Release](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-v1.0) 公开分发，不进入 Git 提交历史。使用和再分发须遵守适用的数据许可及书面授权。
+4. 训练数据与患者预测通过经小组确认的私有存储分发，不进入仓库。经批准的派生模型权重和推理配置通过 GitHub Release 公开分发：[coarse-v1.0](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-v1.0)（早期单独 coarse）与 [coarse-fine-unified36-v1.0](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-fine-unified36-v1.0)（当前 GUI P3 的两模型组合权重，接入见 [说明](./model_weights_integration.md)）。不要把权重文件提交到 Git 历史；使用和再分发须遵守适用的数据许可及书面授权。
 5. 本仓库位于包含其他课程文件的工作区中；提交时只添加已审阅的明确路径，不要使用 `git add -A`。
 
 ## 医疗使用边界

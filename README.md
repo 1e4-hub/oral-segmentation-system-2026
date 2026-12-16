@@ -15,6 +15,7 @@
 - [项目协作说明](./project_collaboration.md)：项目范围、当前事实与协作约定。
 - [云训练准备](./cloud_training_preparation.md)：数据包校验、已跑的一次云训练结果、下一次训练的改法与退路。
 - [统一 36 类 70 例批量核验报告](./assignment3/unified36_validation_report.md)：离线组合规则与工具、分牙位/骨/牙槽管指标、失败病例、确定性与下一步建议。
+- [组合模型权重接入说明](./model_weights_integration.md)：从 GitHub Release 校验、解压并接入 GUI P3 的完整步骤、固定权重哈希、标签空间和边界。
 - [GUI 原型工作区](./assignment3/gui_workspace/README.md)：本地开发目录、模块分工与实现边界。
 - [GUI 环境与启动](./assignment3/gui_workspace/docs/environment_and_startup.md)：装依赖、启动命令、操作说明、实跑核验记录。
 - [GUI 接口与文件目录约定](./assignment3/gui_workspace/docs/interface_and_file_layout.md)：`CaseModel`、模块交接、标签语义和病例文件布局。
@@ -43,4 +44,8 @@ Windows 上 SimpleITK 用窄字符路径打开文件，含中文的路径会失�
 
 ## 数据、模型与隐私
 
-仓库只保存协作说明和必要源文件。原始影像、标签、患者预测、训练数据包、日志及模型权重不进入 Git 提交历史；coarse 模型权重通过公开的 [GitHub Release `coarse-v1.0`](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-v1.0) 分发，包含 nnU-Net 配置、推理权重和 SHA-256 校验文件。不得提交账号资料、密码、访问令牌或私钥。模型发布不包含训练数据；使用和再分发须遵守适用的数据许可及书面授权。使用 ToothFairy2 前须遵守数据包附带的许可条款。
+仓库只保存协作说明和必要源文件。原始影像、标签、患者预测、训练数据包、日志及模型权重不进入 Git 提交历史；模型权重通过 GitHub Release 分发：
+- [组合模型权重 `coarse-fine-unified36-v1.0`](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-fine-unified36-v1.0)：当前 GUI P3 所需的 coarse `checkpoint_best.pth`（与早期 `coarse-v1.0` 同一枚）与最新 fine `checkpoint_final.pth`，含推理用配置、自定义 trainer 源码、SHA-256 校验与接入说明。它是两枚模型的组合发布，**不是单个端到端 36 类网络**。
+- [早期 `coarse-v1.0`](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/coarse-v1.0)：单独的 coarse 模型权重与配置，不输出逐牙结果。
+
+权重下载、解压、校验和配置见 [接入说明](./model_weights_integration.md)。不得提交账号资料、密码、访问令牌、私钥或患者数据。模型发布不包含训练数据；使用和再分发须遵守适用的数据许可及书面授权。使用 ToothFairy2 前须遵守数据包附带的许可条款。

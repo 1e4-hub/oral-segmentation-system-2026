@@ -12,9 +12,14 @@ vtk>=9.3
 # NIfTI 读写优先用 nibabel：纯 Python I/O，Windows 中文路径可用
 # （SimpleITK 的 NIfTI 引擎在非 ASCII 路径上会失败，见 src/oral_segmentation/nifti.py）
 nibabel>=5.2
+# P2 重采样用与 nnU-Net 相同的底层实现（skimage.transform.resize，order=3 / 标签多热 0.5 阈值）
+scikit-image>=0.22
 SimpleITK>=2.4
 numpy>=1.26
 scipy>=1.11
 
 # 测试
 pytest>=8.0
+# 仅测试用：SimpleITK 的 wheel 不支持"写 DICOM 序列"，用它生成合法合成序列，
+# 才能真实验证 P1 的 DICOM 读取路径（不参与运行时）
+pydicom>=3.0

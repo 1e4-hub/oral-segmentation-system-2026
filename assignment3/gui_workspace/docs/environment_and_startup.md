@@ -125,34 +125,44 @@ output/{case_id}/
 ## 6. 测试与命令行工具
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests -v          # 当前 132 项：中文父目录 131 通过 + 1 跳过；ASCII 检出 132 通过（§12）
-.\.venv\Scripts\python.exe scripts\write_demo_case.py  # 生成规范 36 类合成演示病例到 data\demo001
-.\.venv\Scripts\python.exe scripts\export_case.py --case-dir data\demo001   # 无界面导出
-.\.venv\Scripts\python.exe scripts\export_case.py --case-dir data\demo001 --elements tooth_11,tooth_43,mandible
-.\.venv\Scripts\python.exe scripts\verify_demo.py      # demo 走查：36 独立元素/显隐/撤销/导出/截图校验
-.\.venv\Scripts\python.exe scripts\verify_real_case.py # 真实病例（规范36类统一输出）无界面全链路（P1→P4→P5→P6）
-.\.venv\Scripts\python.exe scripts\shot_stats.py output\demo_20261215.png   # 截图内容统计
+.\\.venv\\Scripts\\python.exe -m pytest tests -v          # 本机：166 通过（长路径 + 中文父目录；§12 为队友环境口径）
+.\\.venv\\Scripts\\python.exe scripts\\write_demo_case.py  # 生成规范 36 类合成演示病例到 data\\demo001
+.\\.venv\\Scripts\\python.exe scripts\\inspect_case.py --case-dir data\\demo001        # P1 基本信息（尺寸/间距/HU 范围）
+.\\.venv\\Scripts\\python.exe scripts\\preprocess_case.py --case-dir data\\demo001     # P2 预处理
+.\\.venv\\Scripts\\python.exe scripts\\preprocess_case.py --case-dir data\\demo001 --dry-run   # 只判定覆盖率
+.\\.venv\\Scripts\\python.exe scripts\\export_case.py --case-dir data\\demo001   # 无界面导出
+.\\.venv\\Scripts\\python.exe scripts\\export_case.py --case-dir data\\demo001 --elements tooth_11,tooth_43,mandible
+.\\.venv\\Scripts\\python.exe scripts\\verify_demo.py      # demo 走查：36 独立元素/显隐/撤销/导出/截图校验
+.\\.venv\\Scripts\\python.exe scripts\\verify_real_case.py # 真实病例（规范36类统一输出）无界面全链路（P1→P4→P5→P6）
+.\\.venv\\Scripts\\python.exe scripts\\shot_stats.py output\\demo_20261215.png   # 截图内容统计
 ```
+
+P2 的配方来自模型权重包的 `plans.json`（要用 `--plans <plans.json>` 指定，GUI 里对应
+「文件 → 选择 nnU-Net plans.json」）；覆盖率阈值在 `config/preprocess.json` 里改。
+细节与未验证项见 [P1/P2 实现说明](./p1_p2_implementation_notes.md)。
 
 测试默认用 **offscreen** 平台并且**不创建 VTK 原生窗口**（`conftest.py` 里设置
 `QT_QPA_PLATFORM=offscreen`、`ORAL_SEG_DISABLE_3D=1`）；三维视图的真实渲染请用
 `run_gui.py` 在有显示器的机器上验证。全部测试只用合成数据，不读患者影像。
-测试的临时目录用项目内 `logs/_tmp_tests`（不使用 pytest 的 `tmp_path`），
-因为部分受限环境下系统临时目录不可写。
+测试的临时目录根默认取「**短且可写**」的位置（系统临时目录 → 同卷短目录 → 项目内 `logs/_tmp_tests`，
+可用环境变量 `ORAL_SEG_TEST_TMPDIR` 指定），不使用 pytest 的 `tmp_path`：既避开受限环境下系统临时目录不可写，
+也避开 Windows MAX_PATH（260）在深层 fake nnU-Net 目录上报 `WinError 206`。
 
 ## 7. 当前实现边界（写在明面上，不含糊；v2 更新于 2026-12-16）
 
 | 项 | 状态 |
 |---|---|
 | 读入**已分割**的规范 36 类 `{case_id}_seg.nii.gz`（0–36）→ 三视图 + 3D + 元素树 + 修正 + 导出 | **已实现并测试**：32 牙位逐颗独立，33–36 非牙分类映射；共 36 元素 |
-| P2 自定义预处理（DICOM 输入、0.30 mm 外部重采样、覆盖率判定） | **未接入**（属郑东旭）；当前 P1 只读已脱敏 NIfTI，P3 把单个 `.nii.gz` 交给 nnU-Net 内部预处理，未调用 `preprocess.py`。P2 计划输出可复现 `CaseModel`；是否/如何与 nnU-Net 内置强度归一化衔接仍待联合验收，勿静默重复归一化或改写几何 |
+| **P1 影像导入**（NIfTI 单文件/目录、DICOM 序列、基本信息、坏文件明确报错、中文路径） | **已实现并测试**（新增 34 项测试含 DICOM 合成序列/坏文件/中文路径）：`loader.py`、`nifti.py`、`scripts/inspect_case.py` |
+| **P2 自定义预处理**（覆盖率判定 → 0.30 mm 重采样 → 强度归一化，配方对齐 nnU-Net v2.8.1） | **已实现并测试**：`preprocess.py`、`config/preprocess.json`、`scripts/preprocess_case.py`、GUI「文件 → 预处理（P2…）」。**与 P3 的衔接尚未联合验收**：P3（`inference.py`）仍把**原始强度**的单个 `.nii.gz` 交给 nnU-Net 内部预处理，**不要喂 `*_norm` 产物**（会双重归一化）；是否改用 P2 产物需联合验收，且不得静默改写几何 |
 | P3 现有预测流程封装（coarse/fine 权重） | **已封装并核验（2026-12-16，证据见 §12）**：GUI「文件 → 用现有模型预测新病例…」/ `pipeline.predict_case` / `scripts/predict_case.py` 在外部 nnU-Net 子进程跑既有 coarse+fine，清理与组合后生成规范 36 类 NIfTI 并载入；需本机配置权重所在外部环境（不入库）。fine 的 `nnUNetTrainer_ClassBalancedToothExtended` 定义由仓库随附 `trainers/` 经 `nnUNet_extTrainer` 提供，权重仍从 `nnunet_results` 读取。仅接受已脱敏单个 `.nii.gz`；不做 DICOM 解析/自定义 0.3 mm 重采样（P1/P2 尚未接入）；不是端到端联合模型，也不是进程内推理库。缺 seg 且不调用预测时 import 仍**明确报错** |
 | 旧版 coarse 0–5 直接输入 | **不再支持为默认口径**；与 v2 数值重叠无法自动识别，旧文件需重新预测/显式转换或查看 v1 历史版本 |
 | 逐颗牙独立选择/显隐/导出 | **已实现**：32 个独立元素、独立 STL；不表示每个牙位都达到临床精度 |
 | 逐牙/骨/管精度 | **由模型验证决定，不是 GUI 保证**：GUI 仍仅对下颌骨标“承诺精度”，牙齿标“精度因牙位而异、不作临床精度承诺”，33/35/36 仅可视化。70 例验证：逐牙标准宏平均 .728/仅存在牙平均 .859 且病例间不稳；上颌骨有标注例均值 .476 且无故输出；左/右牙槽管 .580/.112；统一 36 类不是整体达标 |
 | P3 结构化复核标记 | 已实现 `NO_TEETH_PREDICTED`（清理后无任何牙标签时界面/报告提示）；只表示空输出风险，**无标记不等于正确**，也不作诊断或精度验收 |
 | 网格自交、最小壁厚检查 | **未实现**，`check_report.json` 里标为「未验证」 |
-| 打印执行（FU3.3）、口扫采集（FU1.1） | 设计保留，不在原型范围 |
+| 各向异性输入的分轴重采样、与 nnU-Net 的逐体素一致性比对 | **未验证**（本仓库数据是 0.3 mm 各向同性，走不到该分支） |
+| 打印执行（FU3.3）、口扫采集（FU1.1）、设备重传 | 设计保留，不在原型范围 |
 
 ## 8. 医疗边界（界面常驻）
 

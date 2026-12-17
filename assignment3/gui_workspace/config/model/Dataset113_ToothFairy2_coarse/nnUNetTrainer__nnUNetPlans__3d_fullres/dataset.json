@@ -1,0 +1,20 @@
+{
+    "channel_names": {
+        "0": "CBCT"
+    },
+    "labels": {
+        "background": 0,
+        "teeth": 1,
+        "maxilla": 2,
+        "mandible": 3,
+        "nerve_left": 4,
+        "nerve_right": 5
+    },
+    "numTraining": 469,
+    "file_ending": ".nii.gz",
+    "name": "ToothFairy2_5cls",
+    "description": "ToothFairy2 \u7c97\u7c92\u5ea6\uff1a\u7259\u9f7f(32\u7259\u4f4d\u5408\u5e76)/\u4e0a\u988c\u9aa8/\u4e0b\u988c\u9aa8/\u5de6\u53f3\u4e0b\u7259\u69fd\u7ba1\u3002\u7531 Dataset112 \u6d3e\u751f\u3002",
+    "reference": "ToothFairy2 (https://ditto.ing.unimore.it/toothfairy2/)",
+    "licence": "CC BY-NC-SA 4.0",
+    "tensorImageSize": "3D"
+}

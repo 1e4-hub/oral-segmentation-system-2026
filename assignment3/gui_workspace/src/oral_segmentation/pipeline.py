@@ -9,9 +9,12 @@
   在外部 nnU-Net 环境中运行已训练的 coarse + fine、执行既定的逐牙主连通域清理与
   规范 36 类组合，最后仍通过 P1 读取规范标签并返回普通 :class:`CaseModel`。
   这是对**既有两模型离线流程**的封装，不是端到端联合训练的新模型；
-* **未接入**：P2 自定义预处理（DICOM 导入、覆盖率检查、外部重采样等由 P1/P2
-  负责）。预测只接受已脱敏的单个 ``.nii.gz``。缺标签时 ``run`` 仍**明确报错**，
-  而不是给空数组装作成功（接口文档 §1 的硬要求）。
+* **P1/P2 已实现**：DICOM 序列导入、覆盖率判定（FU2.1）、0.30 mm 重采样与
+  强度归一化见 :mod:`oral_segmentation.loader` / :mod:`oral_segmentation.preprocess`
+  （GUI「文件 → 预处理（P2…）」、CLI ``scripts/preprocess_case.py`` / ``inspect_case.py``）。
+  注意：P3（:func:`predict_case`）仍把**原始强度**的单个 ``.nii.gz`` 交给 nnU-Net
+  内部预处理，**不要喂 P2 的 ``*_norm`` 产物**，否则会双重归一化。
+  缺标签时 ``run`` 仍**明确报错**，而不是给空数组装作成功（接口文档 §1 的硬要求）。
 """
 
 from __future__ import annotations

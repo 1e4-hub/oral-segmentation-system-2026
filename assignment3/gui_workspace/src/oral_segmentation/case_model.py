@@ -117,6 +117,29 @@ DISCLAIMER = (
     "不构成诊断结论。临床决策须由具备资质的医师作出。"
 )
 
+#: ToothFairy2 / coarse 模型的强度参考范围（HU 量级，来自 plans.json 的 intensity properties）
+HU_REFERENCE_DEFAULT = (-1000.0, 3071.0)
+
+
+def looks_like_ct_intensity(
+    min_value: float | None,
+    max_value: float | None,
+    reference: tuple[float, float] = HU_REFERENCE_DEFAULT,
+    tolerance: float = 500.0,
+    min_range: float = 200.0,
+) -> bool:
+    """粗判影像是否为 HU 量级的 CT/CBCT。
+
+    只看"是否落在参考范围内"会把**已归一化**的数据（范围约 -3…3）也判成 CT，
+    因此还要求动态范围至少 ``min_range``。
+    """
+    if min_value is None or max_value is None:
+        return False
+    low, high = reference
+    if float(min_value) < low - tolerance or float(max_value) > high + tolerance:
+        return False
+    return (float(max_value) - float(min_value)) >= float(min_range)
+
 
 def label_color(value: int) -> tuple[int, int, int]:
     """按规范 36 类标签值取显示颜色；未知值使用中性灰。"""

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import pipeline
+from .. import pipeline, preprocess
 from ..case_model import DISCLAIMER, FOREGROUND_LABELS, label_name
 from ..undo import AXIS_X, AXIS_Y, AXIS_Z
 from .element_tree import ElementTree
@@ -48,6 +48,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._crosshair = (0, 0, 0)
         self._closing_after_worker = False
         self._startup_notice = ""
+        #: 可选：跟随模型权重包的 plans.json（P2 配方来源）
+        self._plans_path: str | None = None
+        default_config = PROJECT_ROOT / "config" / "preprocess.json"
+        self._config_path: str | None = str(default_config) if default_config.is_file() else None
 
         self._build_ui()
         self._build_actions()
@@ -175,6 +179,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.demo_action.setStatusTip("不读任何真实患者数据，用于查看界面与联调")
         self.demo_action.triggered.connect(self.load_demo)
 
+        self.preprocess_action = QtGui.QAction("预处理（P2：覆盖率判定 + 0.30 mm + 归一化）…", self)
+        self.preprocess_action.setShortcut(QtGui.QKeySequence("Ctrl+P"))
+        self.preprocess_action.setStatusTip(
+            "按训练配方（plans.json）做覆盖率判定、重采样到 0.30 mm 与强度归一化，并写出文件"
+        )
+        self.preprocess_action.triggered.connect(self._preprocess)
+
+        self.plans_action = QtGui.QAction("选择 nnU-Net plans.json（跟随模型配方）…", self)
+        self.plans_action.setStatusTip("P2 的配方优先从模型权重包的 plans.json 读取，而不是手写默认值")
+        self.plans_action.triggered.connect(self._choose_plans)
+
         self.export_action = QtGui.QAction("导出 STL / 分元素文件…", self)
         self.export_action.setShortcut(QtGui.QKeySequence("Ctrl+E"))
         self.export_action.triggered.connect(self._export)
@@ -187,6 +202,9 @@ class MainWindow(QtWidgets.QMainWindow):
         file_menu.addAction(self.open_files_action)
         file_menu.addAction(self.predict_action)
         file_menu.addAction(self.demo_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.preprocess_action)
+        file_menu.addAction(self.plans_action)
         file_menu.addSeparator()
         file_menu.addAction(self.export_action)
         file_menu.addSeparator()
@@ -259,6 +277,7 @@ class MainWindow(QtWidgets.QMainWindow):
         toolbar.addAction(self.open_dir_action)
         toolbar.addAction(self.predict_action)
         toolbar.addAction(self.demo_action)
+        toolbar.addAction(self.preprocess_action)
         toolbar.addSeparator()
         toolbar.addAction(self.navigate_action)
         toolbar.addAction(self.brush_action)
@@ -310,6 +329,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree.update_stats()  # 再把体积/三角面刷进元素树（否则这两列一直是"—"）
         self.metrics_panel.set_session(session)
         self.metrics_panel.set_output_dir(self._case_output_dir())
+        self.metrics_panel.set_coverage((session.case.meta.get("preprocess") or {}).get("coverage"))
         self._sync_clip_range()
         self._update_info_box()
         self._update_actions()
@@ -408,6 +428,102 @@ class MainWindow(QtWidgets.QMainWindow):
             self.set_session(session)
 
         return self._run_worker(label, fn, _done)
+
+    # ==================================================================
+    # P2 预处理（覆盖率判定 → 0.30 mm → 归一化）
+    # ==================================================================
+    def _choose_plans(self) -> None:
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(
+            self,
+            "选择 nnU-Net plans.json（通常在模型权重包的 nnUNetTrainer__nnUNetPlans__3d_fullres 下）",
+            self._last_dir,
+            "JSON (*.json);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            config = preprocess.PreprocessConfig.from_plans(path)
+        except Exception as exc:
+            QtWidgets.QMessageBox.warning(
+                self, "plans.json 无法解析", f"{type(exc).__name__}: {exc}"
+            )
+            return
+        self._plans_path = path
+        self._last_dir = os.path.dirname(path)
+        self._set_status(
+            f"已选择 plans.json：{os.path.basename(path)}　配方：间距 {config.target_spacing} mm、"
+            f"归一化 {config.normalization}、数据 order={config.data_order}/标签 order={config.seg_order}"
+        )
+
+    def _preprocess(self) -> None:
+        if self.session is None or self._busy:
+            return
+        case = self.session.case
+        out_dir = os.path.join(self._output_root, f"{case.case_id}_preprocessed")
+
+        def _fn(progress=None):
+            config = preprocess.default_config(
+                plans_path=self._plans_path, config_path=self._config_path
+            )
+            if progress:
+                progress(5, "覆盖率判定（FU2.1）…")
+            new_case, report = preprocess.preprocess_case(case, config=config, write_dir=out_dir)
+            if progress:
+                progress(95, "整理预处理结果…")
+            return report
+
+        def _done(report) -> None:
+            self.set_session(pipeline.build_session(report["case"]))
+            coverage = report["coverage"]
+            source = (
+                f"plans.json（{os.path.basename(self._plans_path)}）"
+                if self._plans_path
+                else (self._config_path or "内置默认配方")
+            )
+            lines = [
+                f"配方来源：{source}",
+                f"配方指纹：{report['recipe_fingerprint']}　步骤：{' → '.join(report['pipeline_order'])}",
+                (
+                    f"重采样：{report['original']['spacing_mm']} → "
+                    f"{report['resampled']['target_spacing_mm']} mm"
+                    f"（形状 {report['original']['shape_zyx']} → {report['resampled']['new_shape_zyx']}）"
+                ),
+                (
+                    f"归一化：{report['normalization'].get('scheme')}"
+                    f"　mean={report['normalization'].get('mean')}"
+                    f"　std={report['normalization'].get('std')}"
+                    f"　scope={report['normalization'].get('scope')}"
+                ),
+                "",
+            ]
+            lines += [
+                f"{name}：{value}" for name, value in preprocess.format_coverage_lines(coverage)
+            ]
+            if report.get("written"):
+                lines += ["", "写出文件："] + [
+                    f"  {entry['path']}（{entry['role']}）" for entry in report["written"]
+                ]
+            lines += [
+                "",
+                f"可复现指纹：{preprocess.reproducibility_hash(report['case'])}",
+                "交给 nnUNetPredictor 的是「原始强度」文件（它会自行裁剪/归一化/重采样）；"
+                "不要用 *_norm 版本喂它，否则会双重归一化。",
+            ]
+            if report.get("warnings"):
+                lines += ["", "提示："] + [f"  - {item}" for item in report["warnings"]]
+            self.metrics_panel.set_report_text("\n".join(lines))
+            if coverage["verdict"] == "充分":
+                self._set_status(
+                    f"P2 预处理完成：覆盖率判定【充分】，已写出 "
+                    f"{len(report.get('written') or [])} 个文件"
+                )
+            else:
+                codes = "、".join(str(item.get("code")) for item in coverage.get("reasons", []))
+                self._set_status(
+                    f"P2 预处理完成：覆盖率判定【不充分】（{codes}），建议按 IF-2 提示重扫"
+                )
+
+        self._run_worker("P2 预处理中…", _fn, _done)
 
     # ==================================================================
     # 异步任务
@@ -774,6 +890,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.open_files_action.setEnabled(not self._busy)
         self.predict_action.setEnabled(not self._busy)
         self.demo_action.setEnabled(not self._busy)
+        self.preprocess_action.setEnabled(bool(has_session) and not self._busy)
+        self.plans_action.setEnabled(not self._busy)
 
     def set_startup_notice(self, message: str) -> None:
         """启动阶段失败时的可读提示（不用模态框，避免挡住自动化/截图流程）。"""

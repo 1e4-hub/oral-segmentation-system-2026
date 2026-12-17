@@ -6,6 +6,7 @@
 # 于是会在本目录留下 pytest-cache-files-* / .pytest-tmp 之类的空目录。
 .pytest-tmp/
 pytest-cache-files-*/
+.pytest_cache/
 
 # 本地运行留证（截图、导出结果、测试日志）
 output/

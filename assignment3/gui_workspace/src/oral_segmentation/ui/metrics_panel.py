@@ -26,6 +26,9 @@ class MetricsPanel(QtWidgets.QWidget):
 
         self.title = QtWidgets.QLabel("客观测量参考（P5）与可打印性校验（P6）")
         self.title.setStyleSheet("font-weight: 600; color: #e8e8e8;")
+        self.coverage = QtWidgets.QLabel("数据充分性判定（P2/FU2.1）：—")
+        self.coverage.setStyleSheet("color: #c8c8c8;")
+        self.coverage.setWordWrap(True)
         self.self_check = QtWidgets.QLabel("质量自检：—")
         self.self_check.setStyleSheet("color: #ffd479;")
         self.output_label = QtWidgets.QLabel("输出目录：未选择")
@@ -96,6 +99,7 @@ class MetricsPanel(QtWidgets.QWidget):
         layout.setContentsMargins(8, 6, 8, 6)
         layout.setSpacing(4)
         layout.addLayout(header)
+        layout.addWidget(self.coverage)
         layout.addWidget(split, 1)
         layout.addLayout(buttons)
         layout.addLayout(footer)
@@ -151,6 +155,34 @@ class MetricsPanel(QtWidgets.QWidget):
             lines.append("")
             lines.append(f"未验证项（不得当作通过）：{unverified}")
         self.report.setPlainText("\n".join(lines))
+
+    def set_coverage(self, coverage: dict | None) -> None:
+        """展示 P2 的数据充分性判定（充分=绿，不充分=橙并列出原因码/缺失区域）。"""
+        if not coverage:
+            self.coverage.setText("数据充分性判定（P2/FU2.1）：—（尚未运行预处理）")
+            self.coverage.setStyleSheet("color: #c8c8c8;")
+            return
+        stats = coverage.get("stats", {})
+        verdict = coverage.get("verdict", "—")
+        text = (
+            f"数据充分性判定（P2/FU2.1）：{verdict}　"
+            f"覆盖率 {stats.get('coverage', 0.0) * 100:.2f}%"
+            f"（阈值 {coverage.get('thresholds', {}).get('coverage_min', 0.95) * 100:.0f}%）"
+        )
+        reasons = coverage.get("reasons") or []
+        if reasons:
+            text += "　原因码：" + "、".join(str(item.get("code")) for item in reasons)
+        missing = coverage.get("missing_regions") or []
+        if missing:
+            text += "　缺失区域提示：" + "；".join(missing)
+        self.coverage.setText(text)
+        self.coverage.setStyleSheet(
+            "color: #7fe08a;" if verdict == "充分" else "color: #ffb36b;"
+        )
+
+    def set_report_text(self, text: str) -> None:
+        """把一段文本写进报告区（网格校验报告与 P2 预处理摘要共用这块地方）。"""
+        self.report.setPlainText(str(text))
 
     def set_output_dir(self, path: str) -> None:
         self.output_label.setText(f"输出目录：{path}")

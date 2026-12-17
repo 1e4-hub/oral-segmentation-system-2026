@@ -188,10 +188,17 @@ def read_nifti(path: str) -> dict:
         raise ValueError(f"影像文件为空（0 字节）：{path}")
 
     backend = _require_backend()
-    if backend == "nibabel":
-        info = _read_nibabel(path)
-    else:
-        info = _read_simpleitk(path)
+    try:
+        if backend == "nibabel":
+            info = _read_nibabel(path)
+        else:
+            info = _read_simpleitk(path)
+    except Exception as exc:
+        # 坏文件必须给出可读报错（含路径与底层原因），而不是让底层异常裸奔
+        raise ValueError(
+            f"无法读取影像文件（可能已损坏、被截断或不是 NIfTI/DICOM）：{path}\n"
+            f"底层错误：{type(exc).__name__}: {exc}"
+        ) from exc
 
     array = np.asarray(info["array"], dtype=np.float32)
     finite = np.isfinite(array)

@@ -352,6 +352,42 @@ def test_main_window_exposes_clip_controls(qapp, session, case_tmp):
     window.close()
 
 
+def test_main_window_p2_preprocess_action(qapp, session, case_tmp):
+    """GUI 里的 P2 动作：跑通异步 worker、写出文件、把覆盖率结论显示在面板上。"""
+    import time
+
+    window = MainWindow(session=session, output_dir=str(case_tmp))
+    window.show()
+    window._preprocess()
+    assert window._worker is not None
+
+    # 等窗口自己收尾（worker 结束即被 deleteLater，不能再去碰它）
+    finished: list[bool] = []
+    window._worker.finished.connect(lambda: finished.append(True))
+    deadline = time.time() + 120
+    while not finished and time.time() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.02)
+    QtWidgets.QApplication.processEvents()
+    assert finished, "P2 任务在超时前没有结束"
+    assert window._busy is False
+    assert window._worker is None
+
+    assert "数据充分性判定" in window.metrics_panel.coverage.text()
+    assert "充分" in window.metrics_panel.coverage.text()
+    report_text = window.metrics_panel.report.toPlainText()
+    assert "配方指纹" in report_text and "重采样" in report_text
+
+    case_id = session.case.case_id
+    out_dir = os.path.join(str(case_tmp), f"{case_id}_preprocessed")
+    assert os.path.isfile(os.path.join(out_dir, f"{case_id}_0000.nii.gz"))
+    assert os.path.isfile(os.path.join(out_dir, f"{case_id}_0000_norm.nii.gz"))
+    assert os.path.isfile(os.path.join(out_dir, f"{case_id}_preprocess_report.json"))
+    # 会话已替换成预处理后的病例，并带上了 P2 元信息
+    assert isinstance(window.session.case.meta.get("preprocess"), dict)
+    window.close()
+
+
 def test_close_while_worker_runs_does_not_crash(qapp, session, case_tmp):
     """关窗时后台任务未结束：要等它收尾（或拒绝本次关闭后自动关），不能带着 QThread 退出。"""
     import time

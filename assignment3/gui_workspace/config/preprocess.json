@@ -1,0 +1,22 @@
+{
+  "_comment": "P2 预处理配方与覆盖率阈值（FU2.1 的阈值配置文件化）。配方字段的默认值取自 coarse 权重包 nnUNetTrainer__nnUNetPlans__3d_fullres/plans.json（Dataset113_ToothFairy2_coarse）。要让配方跟随模型，请用 scripts/preprocess_case.py --plans <plans.json> 覆盖，而不是手改本文件。",
+  "_source": "coarse-model-v1.0.zip → Dataset113_ToothFairy2_coarse/nnUNetTrainer__nnUNetPlans__3d_fullres/plans.json",
+  "target_spacing": [0.3, 0.3, 0.3],
+  "normalization": "ZScoreNormalization",
+  "use_mask_for_norm": false,
+  "data_order": 3,
+  "seg_order": 1,
+  "order_z": 0,
+  "force_separate_z": null,
+  "transpose_forward": [0, 1, 2],
+  "crop_to_nonzero": true,
+  "normalize_scope": "cropped",
+  "hu_reference": [-1000.0, 3071.0],
+  "coverage_min": 0.95,
+  "face_contact_max": 0.05,
+  "boundary_pad": 1,
+  "hu_anatomy_min": 300.0,
+  "min_anatomy_fraction": 0.005,
+  "max_anatomy_fraction": 0.6,
+  "max_attempts": 3
+}

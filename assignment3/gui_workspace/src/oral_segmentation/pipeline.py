@@ -23,11 +23,12 @@ import os
 import time
 
 from . import loader as loader_module
+from . import resources
 from .case_model import CaseModel
 from .metrics import compute_metrics
 from .session import CaseSession
 
-PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PROJECT_ROOT = str(resources.source_root())
 
 
 class PipelineUnavailable(RuntimeError):
@@ -40,15 +41,22 @@ def run(
     strict_labels: bool = False,
     require_seg: bool = True,
     compute_metrics_now: bool = True,
+    series_index: int = 0,
 ) -> CaseModel:
-    """病例目录 → 已校验的 :class:`CaseModel`（接口文档约定的唯一入口）。"""
+    """病例目录 → 已校验的 :class:`CaseModel`（接口文档约定的唯一入口）。
+
+    支持 NIfTI 病例目录与 DICOM 序列目录。默认 ``require_seg=True``（已有完整
+    分割结果的查看/导出场景）；只生成影像、查看原始输入或做 P2/P3 预处理/预测时，
+    显式传 ``require_seg=False``。
+    """
     if not os.path.isdir(case_dir):
         raise PipelineUnavailable(f"病例目录不存在：{case_dir}")
 
     files = loader_module.find_case_files(case_dir, case_id)
-    if not files["image_path"]:
+    if not files["image_path"] and files["kind"] != "dicom":
         raise PipelineUnavailable(
-            f"目录里没有 NIfTI 影像（期望 {case_id or 'caseXXX'}_0000.nii.gz）：{case_dir}"
+            f"目录里没有可用的 NIfTI 影像或 DICOM 序列"
+            f"（NIfTI 期望 {case_id or 'caseXXX'}_0000.nii.gz）：{case_dir}"
         )
     if require_seg and not files["seg_path"]:
         raise PipelineUnavailable(
@@ -58,6 +66,16 @@ def run(
             "  请先放入规范 36 类（0–36）的 seg 文件，或在 GUI「文件 → 用现有模型预测新病例…」"
             "运行已封装的 coarse+fine 流程（先完成运行环境配置），也可改用 --demo 载入合成演示数据。"
         )
+    if files["kind"] == "dicom":
+        case = loader_module.load_case_dir(
+            case_dir,
+            case_id=case_id,
+            strict_labels=strict_labels,
+            series_index=series_index,
+        )
+        if compute_metrics_now and case.has_seg:
+            case.metrics = compute_metrics(case)
+        return case
     return open_files(
         files["image_path"],
         files["seg_path"],
@@ -145,7 +163,7 @@ def predict_case(
         predictor = Unified36Predictor(InferenceConfig.from_env())
     if output_dir is None:
         if output_root is None:
-            output_root = os.path.join(PROJECT_ROOT, "output", "predictions")
+            output_root = str(resources.default_output_root() / "predictions")
         if case_id is None:
             case_id = loader_module.derive_case_id(image_path)
         output_dir = _reserve_prediction_dir(output_root, case_id)

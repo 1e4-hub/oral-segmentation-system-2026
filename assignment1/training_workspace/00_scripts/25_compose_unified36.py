@@ -14,6 +14,14 @@ Rules (no resampling, morphology, smoothing, or learned fusion):
   3. Overlay cleaned fine labels 1..32; fine teeth win on conflicts with coarse 33..36.
   4. Entirely discard coarse merged-teeth label 1. Its voxels outside the cleaned fine
      teeth become background 0 (never assigned to a nearest or arbitrary tooth).
+  5. After overlay, clean isolated fragments of non-tooth labels 33..36 (6-connected,
+     delete whole components only; teeth and other labels are untouched):
+       - maxilla 33: keep only the largest component if it has at least --maxilla-min-voxels
+         voxels (default 10000), otherwise clear label 33 for the case;
+       - mandible 34: keep only the largest component;
+       - left canal 35: remove components smaller than --canal-left-min-voxels (default 1000);
+       - right canal 36: keep only the largest component. This is fragment cleanup only:
+         right canal overlap metrics drop and the label remains clinically unreliable.
 
 The output is uint8 canonical36; its NIfTI geometry is copied unchanged from the fine input
 (after checking it agrees with the coarse input within tolerance).
@@ -32,10 +40,78 @@ import tempfile
 
 import numpy as np
 import SimpleITK as sitk
+from scipy import ndimage
 
 TOOTH_LABELS = tuple(range(1, 33))
 COARSE_NON_TOOTH_TO_CANONICAL36 = {2: 33, 3: 34, 4: 35, 5: 36}
 COARSE_ALLOWED = frozenset(range(6))
+DEFAULT_MAXILLA_MIN_VOXELS = 10000
+DEFAULT_CANAL_LEFT_MIN_VOXELS = 1000
+NON_TOOTH_RULES = {
+    33: ("keep_largest_component_if_at_least_min_voxels", "maxilla_min_voxels"),
+    34: ("keep_largest_component", None),
+    35: ("remove_components_smaller_than_min_voxels", "canal_left_min_voxels"),
+    36: ("keep_largest_component", None),
+}
+
+
+def _positive_int(value, name):
+    if isinstance(value, bool) or int(value) != value or int(value) < 1:
+        raise ValueError(f"{name} must be a positive integer")
+    return int(value)
+
+
+def clean_non_tooth_components(unified, maxilla_min_voxels=DEFAULT_MAXILLA_MIN_VOXELS, canal_left_min_voxels=DEFAULT_CANAL_LEFT_MIN_VOXELS, connectivity=1):
+    """In-place cleanup of canonical labels 33..36; returns per-label stats. Teeth 1..32 are untouched."""
+    structure = ndimage.generate_binary_structure(3, connectivity)
+    thresholds = {
+        "maxilla_min_voxels": _positive_int(maxilla_min_voxels, "maxilla_min_voxels"),
+        "canal_left_min_voxels": _positive_int(canal_left_min_voxels, "canal_left_min_voxels"),
+    }
+    stats = {}
+    for label in COARSE_NON_TOOTH_TO_CANONICAL36.values():
+        rule, threshold_name = NON_TOOTH_RULES[label]
+        entry = {
+            "rule": rule,
+            "min_voxels": thresholds.get(threshold_name) if threshold_name else None,
+            "input_components": 0,
+            "kept_components": 0,
+            "removed_components": 0,
+            "removed_voxels": 0,
+            "cleared": False,
+        }
+        mask = unified == label
+        if not mask.any():
+            stats[str(label)] = entry
+            continue
+        labelled, count = ndimage.label(mask, structure=structure)
+        sizes = np.bincount(labelled.ravel(), minlength=count + 1)
+        sizes[0] = 0
+        keep = np.zeros(count + 1, dtype=bool)
+        if label == 33:
+            largest = int(sizes.argmax())
+            if int(sizes[largest]) >= thresholds["maxilla_min_voxels"]:
+                keep[largest] = True
+        elif label == 35:
+            keep[sizes >= thresholds["canal_left_min_voxels"]] = True
+        else:
+            keep[int(sizes.argmax())] = True
+        keep[0] = False
+        remove = ~keep
+        remove[0] = False
+        removed_ids = np.flatnonzero(remove)
+        if len(removed_ids):
+            unified[remove[labelled]] = 0
+        kept = int(count - len(removed_ids))
+        entry.update(
+            input_components=int(count),
+            kept_components=kept,
+            removed_components=int(len(removed_ids)),
+            removed_voxels=int(sizes[removed_ids].sum()) if len(removed_ids) else 0,
+            cleared=bool(kept == 0),
+        )
+        stats[str(label)] = entry
+    return stats
 
 
 def _load_clean_prediction():
@@ -78,10 +154,12 @@ def _validate_integer_labels(array, allowed, name, path):
         raise ValueError(f"{name} prediction has labels outside {sorted(allowed)}: {illegal} ({path})")
 
 
-def compose_arrays(coarse, fine, min_component_voxels=500):
+def compose_arrays(coarse, fine, min_component_voxels=500, maxilla_min_voxels=DEFAULT_MAXILLA_MIN_VOXELS, canal_left_min_voxels=DEFAULT_CANAL_LEFT_MIN_VOXELS):
     """Compose validated integer label arrays; pure function, does not mutate inputs."""
     if min_component_voxels < 1:
         raise ValueError("min_component_voxels must be positive")
+    maxilla_min_voxels = _positive_int(maxilla_min_voxels, "maxilla_min_voxels")
+    canal_left_min_voxels = _positive_int(canal_left_min_voxels, "canal_left_min_voxels")
     coarse = np.asarray(coarse)
     fine = np.asarray(fine)
     _validate_integer_labels(coarse, COARSE_ALLOWED, "coarse", "<array>")
@@ -109,6 +187,7 @@ def compose_arrays(coarse, fine, min_component_voxels=500):
 
     unified = mapped
     unified[fine_mask] = cleaned[fine_mask]
+    non_tooth_cleaning = clean_non_tooth_components(unified, maxilla_min_voxels, canal_left_min_voxels)
 
     coarse_teeth = coarse == 1
     coarse_teeth_total = int(np.count_nonzero(coarse_teeth))
@@ -128,6 +207,10 @@ def compose_arrays(coarse, fine, min_component_voxels=500):
         "coarse_merged_teeth_uncovered_mapped_to_background_voxels": coarse_teeth_uncovered,
         "fine_overrides_coarse_non_tooth_voxels": overlap_total,
         "fine_overrides_coarse_non_tooth_by_canonical_label": overlap_by_target,
+        "maxilla_min_voxels": maxilla_min_voxels,
+        "canal_left_min_voxels": canal_left_min_voxels,
+        "non_tooth_cleaning": non_tooth_cleaning,
+        "non_tooth_fragment_voxels_removed": int(sum(item["removed_voxels"] for item in non_tooth_cleaning.values())),
         "unified_foreground_voxels": int(np.count_nonzero(unified)),
         "output_present_labels": [int(v) for v in np.unique(unified) if int(v) != 0],
     }
@@ -171,7 +254,7 @@ def _write_nifti(path, array, reference_geometry, compress=True):
             tmp_dst.unlink()
 
 
-def compose_one(coarse_path, fine_path, output_path, min_component_voxels=500, overwrite=False):
+def compose_one(coarse_path, fine_path, output_path, min_component_voxels=500, overwrite=False, maxilla_min_voxels=DEFAULT_MAXILLA_MIN_VOXELS, canal_left_min_voxels=DEFAULT_CANAL_LEFT_MIN_VOXELS):
     coarse_path, fine_path, output_path = Path(coarse_path), Path(fine_path), Path(output_path)
     if output_path.exists() and not overwrite:
         raise FileExistsError(f"Output exists (use --overwrite): {output_path}")
@@ -179,7 +262,7 @@ def compose_one(coarse_path, fine_path, output_path, min_component_voxels=500, o
     fine, fine_geometry = _read_prediction(fine_path)
     if not geometry_matches(coarse_geometry, fine_geometry):
         raise ValueError(f"coarse/fine geometry mismatch for {fine_path.name}: {coarse_geometry} vs {fine_geometry}")
-    unified, stats = compose_arrays(coarse, fine, min_component_voxels)
+    unified, stats = compose_arrays(coarse, fine, min_component_voxels, maxilla_min_voxels=maxilla_min_voxels, canal_left_min_voxels=canal_left_min_voxels)
     _write_nifti(output_path, unified, fine_geometry)
     report = {
         "case_file": output_path.name,
@@ -208,6 +291,8 @@ def main():
     parser.add_argument("--fine", type=Path, required=True, help="Raw fine 0..32 .nii.gz file or directory")
     parser.add_argument("--output", type=Path, required=True, help="Output .nii.gz for file inputs, or directory for directory inputs")
     parser.add_argument("--min-component-voxels", type=int, default=500)
+    parser.add_argument("--maxilla-min-voxels", type=int, default=DEFAULT_MAXILLA_MIN_VOXELS)
+    parser.add_argument("--canal-left-min-voxels", type=int, default=DEFAULT_CANAL_LEFT_MIN_VOXELS)
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--overwrite", action="store_true")
     parser.add_argument("--report-json", type=Path, default=None)
@@ -215,6 +300,10 @@ def main():
     args = parser.parse_args()
     if args.min_component_voxels < 1:
         parser.error("--min-component-voxels must be positive")
+    if args.maxilla_min_voxels < 1:
+        parser.error("--maxilla-min-voxels must be positive")
+    if args.canal_left_min_voxels < 1:
+        parser.error("--canal-left-min-voxels must be positive")
     if args.workers < 1:
         parser.error("--workers must be positive")
     if not args.coarse.exists() or not args.fine.exists():
@@ -224,7 +313,7 @@ def main():
         out = args.output
         if out.is_dir() or str(args.output).endswith(("/", "\\")):
             out = out / args.fine.name
-        report = compose_one(args.coarse, args.fine, out, args.min_component_voxels, args.overwrite)
+        report = compose_one(args.coarse, args.fine, out, args.min_component_voxels, args.overwrite, args.maxilla_min_voxels, args.canal_left_min_voxels)
         reports = [report]
     elif args.coarse.is_dir() and args.fine.is_dir():
         coarse_files = {p.name: p for p in args.coarse.glob("*.nii.gz") if p.is_file()}
@@ -246,7 +335,7 @@ def main():
             target = out_dir / name
             if target.exists() and not args.overwrite:
                 raise FileExistsError(f"Output exists (use --overwrite): {target}")
-            tasks.append((coarse_files[name], fine_files[name], target, args.min_component_voxels, args.overwrite))
+            tasks.append((coarse_files[name], fine_files[name], target, args.min_component_voxels, args.overwrite, args.maxilla_min_voxels, args.canal_left_min_voxels))
         reports = []
         if args.workers == 1:
             for i, task in enumerate(tasks, 1):

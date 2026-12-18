@@ -77,6 +77,16 @@ def test_each_tooth_mesh_is_independent_and_selectable():
     assert {1, 32, 34}.issubset(set(session.visible_labels))
 
 
+def test_partial_mesh_extraction_does_not_make_full_cache_incomplete():
+    """右键单元素导出只补算一个网格后，整例导出仍必须能补齐其余元素。"""
+    session = make_session()
+    partial = session.element_meshes([27])
+    assert set(partial) == {27}
+    all_meshes = session.element_meshes()
+    assert set(all_meshes) == set(ALL_LABELS)
+    assert all_meshes[27] is partial[27]  # 已算过的网格复用缓存
+
+
 def test_undo_and_redo_through_session_invalidate_meshes():
     session = make_session()
     session.element_meshes()

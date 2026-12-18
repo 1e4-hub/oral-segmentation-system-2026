@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from oral_segmentation import nifti, preprocess
-from oral_segmentation.case_model import MANDIBLE, TOOTH_LABELS, CaseModel
+from oral_segmentation.case_model import MANDIBLE, TOOTH_LABELS, CaseModel, is_identity_direction
 from oral_segmentation.synthetic import make_synthetic_case
 
 SMALL = (48, 96, 96)
@@ -365,11 +365,12 @@ def test_preprocess_keeps_geometry_center(case_tmp):
     new_case, _ = preprocess.preprocess_case(case)
     old_affine = nifti.case_affine(case)
     new_affine = nifti.case_affine(new_case)
-    old_spacing = np.array([case.spacing[2], case.spacing[1], case.spacing[0]])
-    new_spacing = np.array([new_case.spacing[2], new_case.spacing[1], new_case.spacing[0]])
-    old_center = old_affine[:3, 3] + old_affine[:3, :3] @ (np.array(case.shape) * old_spacing / 2.0)
-    new_center = new_affine[:3, 3] + new_affine[:3, :3] @ (np.array(new_case.shape) * new_spacing / 2.0)
+    # 仿射矩阵的线性部分已含体素间距；shape 为 ZYX，需反转为 XYZ 索引再取半程
+    old_center = _xyz_center(old_affine, case.shape)
+    new_center = _xyz_center(new_affine, new_case.shape)
     assert np.allclose(old_center, new_center, atol=0.4)
+    assert np.allclose(np.linalg.norm(old_affine[:3, :3], axis=0), [0.6, 0.6, 0.6])
+    assert np.allclose(np.linalg.norm(new_affine[:3, :3], axis=0), [0.3, 0.3, 0.3])
 
 
 def test_preprocess_portfolio_on_synthetic_phantom(case_tmp):
@@ -389,3 +390,140 @@ def test_coverage_lines_are_two_column_pairs():
     rows = preprocess.format_coverage_lines(coverage)
     assert rows and all(len(row) == 2 for row in rows)
     assert rows[0][0] == "数据充分性判定"
+
+
+def _xyz_center(affine, shape_zyx):
+    linear = np.asarray(affine, dtype=float)[:3, :3]
+    shape_xyz = np.asarray(shape_zyx[::-1], dtype=float)
+    return np.asarray(affine, dtype=float)[:3, 3] + linear @ (shape_xyz / 2.0)
+
+
+def test_preprocess_anisotropic_writes_unit_direction_and_true_target_spacing(case_tmp):
+    """0.6 mm → 0.3 mm：方向必须是单位旋转，仿射列范数与写出的头信息都等于目标间距。"""
+    case = make_hu_case(spacing=(0.6, 0.6, 0.6))
+    case.origin = (10.0, 20.0, 30.0)
+    out_dir = case_tmp / "aniso_geometry"
+    new_case, report = preprocess.preprocess_case(case, write_dir=str(out_dir))
+
+    assert new_case.shape == tuple(2 * v for v in case.shape)
+    assert new_case.spacing == pytest.approx((0.3, 0.3, 0.3), abs=1e-7)
+    assert np.allclose(np.asarray(new_case.direction).reshape(3, 3), np.eye(3), atol=1e-6)
+    assert is_identity_direction(new_case.direction)
+    assert not any("direction 不是单位阵" in item for item in report["warnings"])
+
+    new_affine = nifti.case_affine(new_case)
+    assert np.allclose(new_affine[:3, :3], np.diag([0.3, 0.3, 0.3]), atol=1e-6)
+    assert np.allclose(new_affine[:3, 3], new_case.origin, atol=1e-6)
+    old_center = _xyz_center(nifti.case_affine(case), case.shape)
+    assert np.allclose(_xyz_center(new_affine, new_case.shape), old_center, atol=0.4)
+
+    written = {os.path.basename(entry["path"]): entry["path"] for entry in report["written"]}
+    for name in ("case001_0000.nii.gz", "case001_0000_norm.nii.gz",
+                 "case001_0000_cropped_norm.nii.gz", "case001_seg.nii.gz"):
+        info = nifti.read_nifti(str(out_dir / name))
+        assert info["array"].shape == new_case.shape, name
+        assert info["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4), name
+        assert np.allclose(info["affine"], new_affine, atol=1e-4), name
+        assert os.path.abspath(written[name]) == os.path.abspath(str(out_dir / name))
+    assert np.allclose(report["geometry"]["affine"], new_affine, atol=1e-7)
+    assert report["geometry"]["direction"] == list(new_case.direction)
+
+
+def test_preprocess_preserves_rotation_while_removing_old_voxel_scale(case_tmp):
+    """非单位旋转（含负方向分量）应原样保留，不能被旧间距缩放成非正交矩阵。"""
+    rotation = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    case = make_hu_case(shape=(8, 16, 32), spacing=(0.6, 0.4, 0.2))
+    case.origin = (5.0, -3.0, 2.0)
+    case.direction = tuple(float(v) for v in rotation.ravel())
+    out_dir = case_tmp / "rotated"
+    new_case, report = preprocess.preprocess_case(case, write_dir=str(out_dir))
+
+    assert new_case.spacing == pytest.approx((0.3, 0.3, 0.3), abs=1e-7)
+    assert np.allclose(np.asarray(new_case.direction).reshape(3, 3), rotation, atol=1e-6)
+    new_affine = nifti.case_affine(new_case)
+    assert np.allclose(new_affine[:3, :3], rotation @ np.diag([0.3, 0.3, 0.3]), atol=1e-6)
+    old_center = _xyz_center(nifti.case_affine(case), case.shape)
+    assert np.allclose(_xyz_center(new_affine, new_case.shape), old_center, atol=0.4)
+    # 非单位阵会触发原型已知的轴对齐渲染限制提示；这里只要求几何字段本身是保旋转的
+    assert any("direction 不是单位阵" in item for item in report["warnings"])
+
+    written = nifti.read_nifti(str(out_dir / "case001_0000.nii.gz"))
+    assert written["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4)
+    assert np.allclose(np.asarray(written["direction"]).reshape(3, 3), rotation, atol=1e-4)
+    assert np.allclose(written["affine"], new_affine, atol=1e-4)
+
+
+def test_preprocess_zero_background_with_seg_keeps_full_grid_and_cropped_affine(case_tmp):
+    """零背景 + 非整卷标签：不再 shape 不一致；完整产物与裁剪产物各有正确的物理仿射。"""
+    shape = (24, 48, 48)
+    image = np.zeros(shape, dtype=np.float32)
+    image[6:18, 8:40, 10:38] = 1200.0 + np.random.default_rng(7).normal(
+        0.0, 20.0, size=(12, 32, 28)
+    ).astype(np.float32)
+    seg = np.zeros(shape, dtype=np.uint8)
+    seg[8:16, 10:20, 12:24] = MANDIBLE
+    seg[8:12, 12:18, 14:20] = TOOTH
+    case = CaseModel(
+        case_id="case_zero_bg",
+        image=image,
+        spacing=(0.6, 0.6, 0.6),
+        origin=(10.0, 20.0, 30.0),
+        direction=tuple(float(v) for v in np.eye(3).ravel()),
+        seg=seg,
+        meta={},
+        paths={},
+    )
+    out_dir = case_tmp / "zero_bg"
+    new_case, report = preprocess.preprocess_case(case, write_dir=str(out_dir))
+
+    full_shape = (48, 96, 96)
+    cropped_shape = (24, 64, 56)
+    assert report["resampled"]["new_shape_zyx"] == list(full_shape)
+    assert report["resampled"]["new_shape_cropped_zyx"] == list(cropped_shape)
+    assert report["cropped"]["bbox_zyx"] == [6, 18, 8, 40, 10, 38]
+    assert new_case.shape == full_shape
+    assert new_case.has_seg and new_case.seg.shape == new_case.image.shape
+    assert {1, MANDIBLE} <= set(int(v) for v in np.unique(new_case.seg))
+    assert set(int(v) for v in np.unique(new_case.seg)) <= {0, TOOTH, MANDIBLE}
+    assert is_identity_direction(new_case.direction)
+
+    full_affine = nifti.case_affine(new_case)
+    raw = nifti.read_nifti(str(out_dir / "case_zero_bg_0000.nii.gz"))
+    norm = nifti.read_nifti(str(out_dir / "case_zero_bg_0000_norm.nii.gz"))
+    seg_out = nifti.read_nifti(str(out_dir / "case_zero_bg_seg.nii.gz"))
+    for info in (raw, norm, seg_out):
+        assert info["array"].shape == full_shape
+        assert info["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4)
+        assert np.allclose(info["affine"], full_affine, atol=1e-4)
+    assert new_case.seg.dtype == np.uint8
+    assert np.array_equal(seg_out["array"], new_case.seg)
+
+    cropped = nifti.read_nifti(str(out_dir / "case_zero_bg_0000_cropped_norm.nii.gz"))
+    cropped_affine = np.asarray(report["geometry"]["cropped_affine"], dtype=float)
+    assert cropped["array"].shape == cropped_shape
+    assert cropped["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4)
+    assert np.allclose(cropped["affine"], cropped_affine, atol=1e-4)
+    # 裁剪产物必须落在原体积中该包围盒的物理位置，而不是重新以全卷中心为中心
+    old_linear = np.diag([0.6, 0.6, 0.6])
+    old_center = np.array([10.0, 20.0, 30.0]) + old_linear @ np.array([48.0, 96.0, 96.0]) / 2.0
+    lower_xyz = np.array([10.0, 8.0, 6.0])
+    source_shape_xyz = np.array([28.0, 32.0, 12.0])
+    expected_crop_center = (
+        np.array([10.0, 20.0, 30.0]) + old_linear @ (lower_xyz + source_shape_xyz / 2.0)
+    )
+    actual_crop_center = _xyz_center(cropped_affine, cropped_shape)
+    assert np.allclose(actual_crop_center, expected_crop_center, atol=1e-4)
+    assert not np.allclose(actual_crop_center, old_center, atol=1.0)
+    assert not np.allclose(cropped_affine[:3, 3], full_affine[:3, 3], atol=1.0)
+
+
+def test_preprocess_image_only_reports_validation_warnings_and_valid_geometry():
+    case = make_hu_case(spacing=(0.6, 0.6, 0.6))
+    case.seg = None
+    new_case, report = preprocess.preprocess_case(case)
+    assert not new_case.has_seg
+    assert new_case.spacing == pytest.approx((0.3, 0.3, 0.3), abs=1e-7)
+    assert is_identity_direction(new_case.direction)
+    assert any("没有分割标签" in item for item in report["warnings"])
+    assert any("没有分割标签" in item for item in new_case.meta["warnings"])
+    assert not any("direction 不是单位阵" in item for item in report["warnings"])

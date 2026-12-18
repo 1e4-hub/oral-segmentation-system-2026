@@ -1,8 +1,8 @@
-"""P7 三维网格视图：PyVista/VTK 嵌入 Qt，分元素显隐 + 剖切。
+"""三维网格视图：PyVista/VTK 嵌入 Qt，分元素显隐 + 剖切。
 
-显隐走的是 VTK actor 的 ``SetVisibility``，不重建网格，因此 36 个元素规模下
-切换是即时响应（SSR-4.1 ≤200 ms）。32 个 FDI 牙位各自独立成网格，与下颌骨
-使用不透明显示；上颌骨与左右牙槽管用半透明提示"仅可视化、精度未承诺"。
+显隐走的是 VTK actor 的 ``SetVisibility``，不重建网格，因此元素显隐切换即时响应。
+32 个 FDI 牙位各自独立成网格，与下颌骨使用不透明显示；上颌骨与左右牙槽管用半透明
+提示“仅作可视化参考、精度未承诺”。
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ class View3D(QtWidgets.QWidget):
         self._clip_enabled = False
         self._clip_value = 0.0
 
-        self.title = QtWidgets.QLabel("三维网格（P7）")
+        self.title = QtWidgets.QLabel("三维网格")
         self.title.setStyleSheet("font-weight: 600; color: #e8e8e8;")
         self.info = QtWidgets.QLabel("尚未载入网格")
         self.info.setWordWrap(True)

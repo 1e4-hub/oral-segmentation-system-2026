@@ -29,7 +29,14 @@ def clean_prediction(pred, min_component_voxels=500, connectivity=1):
         mask = pred == label
         if not mask.any():
             continue
-        labelled, count = ndimage.label(mask, structure=structure)
+        # Label only the tooth's bounding box: outside is background, so connectivity is unchanged.
+        zs = np.flatnonzero(mask.any(axis=(1, 2)))
+        ys = np.flatnonzero(mask.any(axis=(0, 2)))
+        xs = np.flatnonzero(mask.any(axis=(0, 1)))
+        z0, z1 = int(zs[0]), int(zs[-1]) + 1
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+        labelled, count = ndimage.label(mask[z0:z1, y0:y1, x0:x1], structure=structure)
         sizes = np.bincount(labelled.ravel(), minlength=count + 1)
         sizes[0] = 0
         largest = int(sizes.argmax())
@@ -43,7 +50,7 @@ def clean_prediction(pred, min_component_voxels=500, connectivity=1):
         removed_ids = np.flatnonzero(remove)
         if not len(removed_ids):
             continue
-        cleaned[remove[labelled]] = 0
+        cleaned[z0:z1, y0:y1, x0:x1][remove[labelled]] = 0
         stats["components_removed"] += int(len(removed_ids))
         stats["voxels_removed"] += int(sizes[removed_ids].sum())
     return cleaned, stats

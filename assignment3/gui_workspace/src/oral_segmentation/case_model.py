@@ -111,7 +111,7 @@ ELEMENT_COLORS: dict[int, tuple[int, int, int]] = {
     CANAL_RIGHT: (255, 140, 180),
 }
 
-#: 界面必须常驻的免责声明（SSR-4.5）
+#: 界面必须常驻的免责声明
 DISCLAIMER = (
     "本系统输出为三维模型与几何测量结果，仅供修复体设计与 3D 打印参考，"
     "不构成诊断结论。临床决策须由具备资质的医师作出。"
@@ -157,7 +157,7 @@ def label_note(value: int) -> str:
     """元素树/界面用的一句话说明，把可用范围与医疗边界写在明面上。"""
     value = int(value)
     if value == MANDIBLE:
-        return "当前承诺精度类别（实测以留出集报告为准）"
+        return "当前承诺精度类别（以验证报告为准）"
     if value in TOOTH_LABELS:
         return "FDI 独立牙位，可单独选择/导出；精度因牙位而异，不作临床精度承诺"
     if value in VISUAL_ONLY:

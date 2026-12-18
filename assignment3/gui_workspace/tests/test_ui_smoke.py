@@ -8,6 +8,7 @@ test_exporter 完整覆盖。三维视图在有显示器的环境里由 ``run_gu
 from __future__ import annotations
 
 import os
+import re
 
 import numpy as np
 import pytest
@@ -327,6 +328,42 @@ def test_main_window_offers_demo_action_without_files(qapp, case_tmp):
     window.close()
 
 
+def test_user_visible_help_text_has_no_internal_phase_codes(qapp, session, case_tmp, monkeypatch):
+    """帮助/标题/菜单等用户可见文案不应暴露 P1–P8、FU2.1 等内部阶段编号。"""
+    from oral_segmentation.ui.app import build_parser
+
+    window = MainWindow(session=session, output_dir=str(case_tmp))
+    shown: list[str] = []
+    monkeypatch.setattr(
+        QtWidgets.QMessageBox,
+        "information",
+        lambda _parent, title, text, *args, **kwargs: shown.append(f"{title}\n{text}"),
+    )
+    window._about()
+    assert shown, "关于对话框应显示用户帮助"
+    texts = [
+        window.windowTitle(),
+        window.view3d.title.text(),
+        window.metrics_panel.title.text(),
+        window.metrics_panel.coverage.text(),
+        window.metrics_panel.progress.toolTip(),
+        window.info_box.text(),
+        *shown,
+    ]
+    texts += [a.text() + " " + a.statusTip() + " " + a.toolTip() for a in window.findChildren(QtGui.QAction)]
+    texts += [w.text() + " " + w.toolTip() for w in window.findChildren(QtWidgets.QLabel)]
+    texts += [w.text() + " " + w.toolTip() for w in window.findChildren(QtWidgets.QPushButton)]
+    parser = build_parser()
+    texts += [parser.description or ""]
+    texts += [" ".join(action.help or "" for action in parser._actions)]
+    for group in parser._action_groups:
+        texts += [group.title or ""] + [f"{a.help or ''} {a.metavar or ''}" for a in group._group_actions]
+    internal = re.compile(r"\bP[1-8]\b|FU\d|IF-2|SSR-|CDR\b|原型|\bcoarse\b|\bfine\b", re.IGNORECASE)
+    offenders = [text for text in texts if internal.search(text or "")]
+    assert not offenders, f"用户可见文案仍含内部说法：{offenders}"
+    window.close()
+
+
 def test_demo_case_shows_synthetic_data_notice(qapp, case_tmp):
     """合成数据提示必须出现在界面上，而不只是菜单项里。"""
     session = pipeline.build_session(
@@ -385,6 +422,103 @@ def test_main_window_p2_preprocess_action(qapp, session, case_tmp):
     assert os.path.isfile(os.path.join(out_dir, f"{case_id}_preprocess_report.json"))
     # 会话已替换成预处理后的病例，并带上了 P2 元信息
     assert isinstance(window.session.case.meta.get("preprocess"), dict)
+    window.close()
+
+
+def test_main_window_p2_selected_plans_override_shipped_config(qapp, session, case_tmp, monkeypatch):
+    """用户选了 plans.json 时，随仓库的默认 preprocess.json 不得静默覆盖它。"""
+    import json
+    import time
+
+    from oral_segmentation import preprocess
+
+    plans = {
+        "plans_name": "nnUNetPlans",
+        "transpose_forward": [0, 1, 2],
+        "foreground_intensity_properties_per_channel": {
+            "0": {"min": -1000.0, "max": 3071.0}
+        },
+        "configurations": {
+            "3d_fullres": {
+                "spacing": [0.6, 0.6, 0.6],
+                "normalization_schemes": ["ZScoreNormalization"],
+                "use_mask_for_norm": [False],
+                "resampling_fn_data_kwargs": {"is_seg": False, "order": 3, "order_z": 0},
+                "resampling_fn_seg_kwargs": {"is_seg": True, "order": 1, "order_z": 0},
+            }
+        },
+    }
+    plans_path = case_tmp / "custom_plans.json"
+    plans_path.write_text(json.dumps(plans), encoding="utf-8")
+    expected = preprocess.PreprocessConfig.from_plans(str(plans_path))
+    assert expected.fingerprint() != preprocess.PreprocessConfig().fingerprint()
+
+    window = MainWindow(session=session, output_dir=str(case_tmp))
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog,
+        "getOpenFileName",
+        lambda *args, **kwargs: (str(plans_path), "JSON (*.json)"),
+    )
+    window._choose_plans()
+    assert window._plans_path == str(plans_path)
+    window.show()
+    window._preprocess()
+    assert window._worker is not None
+    deadline = time.time() + 120
+    while window._busy and time.time() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.02)
+    QtWidgets.QApplication.processEvents()
+    assert window._busy is False and window._worker is None
+
+    new_case = window.session.case
+    assert new_case.spacing == pytest.approx((0.6, 0.6, 0.6), abs=1e-7)
+    assert new_case.meta["preprocess"]["recipe_fingerprint"] == expected.fingerprint()
+    expected_shape = preprocess.compute_new_shape(
+        session.case.shape, session.case.spacing, expected.target_spacing
+    )
+    assert new_case.shape == expected_shape
+    report_text = window.metrics_panel.report.toPlainText()
+    assert "plans.json（custom_plans.json）" in report_text
+    assert expected.fingerprint() in report_text
+    window.close()
+
+
+def test_main_window_open_dir_allows_image_only_for_preprocess(qapp, case_tmp, monkeypatch):
+    """打开无标签的纯影像目录应可浏览并启用 P2（不再被 require_seg 拦截）。"""
+    import time
+
+    from oral_segmentation import nifti
+
+    raw_dir = case_tmp / "image_only"
+    raw_dir.mkdir()
+    image = np.zeros((24, 48, 48), dtype=np.float32)
+    image[6:18, 10:38, 12:36] = 1200.0
+    nifti.write_volume(
+        str(raw_dir / "pat001_0000.nii.gz"),
+        image,
+        spacing=(0.3, 0.3, 0.3),
+        origin=(0.0, 0.0, 0.0),
+        dtype=np.float32,
+    )
+    window = MainWindow(output_dir=str(case_tmp))
+    window.show()
+    monkeypatch.setattr(
+        QtWidgets.QFileDialog, "getExistingDirectory", lambda *args, **kwargs: str(raw_dir)
+    )
+    window._open_case_dir()
+    assert window._worker is not None
+    deadline = time.time() + 30
+    while window._busy and time.time() < deadline:
+        QtWidgets.QApplication.processEvents()
+        time.sleep(0.02)
+    QtWidgets.QApplication.processEvents()
+    assert not window._busy and window._worker is None
+    assert window.session is not None
+    assert window.session.case.case_id == "pat001"
+    assert not window.session.case.has_seg
+    assert window.preprocess_action.isEnabled()
+    assert window.export_action.isEnabled() is False
     window.close()
 
 
@@ -468,10 +602,12 @@ def test_main_window_offers_prediction_action_and_loads_predicted_case(qapp, cas
     assert window.session is not None and window.session.case.case_id == "predcase"
     assert sorted(window.session.case.element_values()) == list(range(1, 37))
     status = window.statusBar().currentMessage()
-    assert "已载入预测病例" in status and "coarse+fine" in status
+    assert "已载入预测病例" in status and "两阶段模型组合结果" in status
+    assert "coarse" not in status and "fine" not in status
     assert "没有任何牙齿标签" in status
     info = window.info_box.text()
-    assert "模型预测" in info and "没有任何牙齿标签" in info and "33–36 仍来自 coarse" in info
+    assert "模型预测" in info and "没有任何牙齿标签" in info and "两阶段模型组合结果" in info
+    assert "右牙槽管不可靠" in info and "coarse" not in info and "fine" not in info
     assert window.predict_action.isEnabled()
     # 预测结果仍是普通可编辑/可导出的规范 36 类会话（不绕过现有 GUI 基线）
     window._on_visibility(34, False)

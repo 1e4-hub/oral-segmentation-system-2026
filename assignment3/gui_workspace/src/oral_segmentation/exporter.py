@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Callable
 
 import numpy as np
 
@@ -33,8 +34,15 @@ except ImportError as exc:  # pragma: no cover
 
 from vtkmodules.vtkFiltersCore import vtkFeatureEdges, vtkMassProperties
 
-from .case_model import element_key
+from .case_model import element_key, label_name
 from .extract import mesh_stats
+
+ProgressCallback = Callable[[int, str], None]
+
+
+def _notify(progress: ProgressCallback | None, percent: float, text: str) -> None:
+    if progress is not None:
+        progress(max(0, min(100, int(round(percent)))), str(text))
 
 
 # --------------------------------------------------------------------------
@@ -99,9 +107,19 @@ def check_mesh(mesh: "pv.PolyData | None") -> dict:
     }
 
 
-def check_report(meshes: dict) -> dict:
-    """逐元素校验报告 + 总判定。"""
-    elements = {element_key(value): check_mesh(mesh) for value, mesh in meshes.items()}
+def check_report(meshes: dict, progress: ProgressCallback | None = None) -> dict:
+    """逐元素校验报告 + 总判定；``progress`` 接收本阶段的 0–100 百分比与提示。"""
+    items = list(meshes.items())
+    total = max(1, len(items))
+    elements: dict[str, dict] = {}
+    for index, (value, mesh) in enumerate(items):
+        _notify(
+            progress,
+            100.0 * index / total,
+            f"正在校验网格（{index + 1}/{total}）：{label_name(value)}…",
+        )
+        elements[element_key(value)] = check_mesh(mesh)
+    _notify(progress, 100, f"网格校验完成（{len(items)} 个元素）")
     failed = [
         key
         for key, report in elements.items()
@@ -161,24 +179,49 @@ def export_case(
     patch_manifest: list | None = None,
     write_seg: bool = True,
     elements: list[str] | None = None,
+    progress: ProgressCallback | None = None,
 ) -> dict:
-    """导出病例的全部产物，返回写入清单与校验报告。"""
+    """导出病例的全部产物，返回写入清单与校验报告。
+
+    ``progress(percent, message)`` 可选，覆盖本函数导出阶段（0–100）：写出每个
+    元素 STL、逐元素水密性校验、写出报告/指标/补丁/标签。可抛异常（如取消任务）。
+    """
+    _notify(progress, 0, "正在准备导出目录…")
     case_dir = os.path.join(os.path.abspath(out_dir), case.case_id)
     mesh_dir = os.path.join(case_dir, "mesh")
     os.makedirs(mesh_dir, exist_ok=True)
 
     written: list[dict] = []
     if elements is not None:
-        wanted = {key for key in elements}
-        meshes = {value: mesh for value, mesh in meshes.items() if element_key(value) in wanted}
+        wanted = [str(key) for key in elements]
+        wanted_set = set(wanted)
+        available = {element_key(value) for value in meshes}
+        unknown = [key for key in wanted if key not in available]
+        if unknown:
+            raise ValueError(
+                f"病例 {case.case_id} 没有可导出的元素：{unknown}；可用元素：{sorted(available)}"
+            )
+        meshes = {
+            value: mesh for value, mesh in meshes.items() if element_key(value) in wanted_set
+        }
 
-    for value, mesh in meshes.items():
-        written.append(
-            export_element_stl(mesh, os.path.join(mesh_dir, f"{element_key(value)}.stl"))
+    items = list(meshes.items())
+    total = max(1, len(items))
+    for index, (value, mesh) in enumerate(items):
+        key = element_key(value)
+        _notify(
+            progress,
+            55.0 * index / total,
+            f"正在写出 STL（{index + 1}/{total}）：{label_name(value)} → {key}.stl…",
         )
+        written.append(export_element_stl(mesh, os.path.join(mesh_dir, f"{key}.stl")))
 
-    report = check_report(meshes)
+    def _check_progress(percent: int, message: str) -> None:
+        _notify(progress, 55.0 + float(percent) * 0.35, message)
+
+    report = check_report(meshes, progress=_check_progress if progress is not None else None)
     report_path = os.path.join(case_dir, "check_report.json")
+    _notify(progress, 91, "正在写出 check_report.json…")
     with open(report_path, "w", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
     written.append({"path": os.path.abspath(report_path)})
@@ -187,20 +230,24 @@ def export_case(
         from .metrics import metrics_to_json  # 避免循环导入
 
         metrics_path = os.path.join(case_dir, "metrics.json")
+        _notify(progress, 94, "正在写出 metrics.json…")
         with open(metrics_path, "w", encoding="utf-8") as handle:
             handle.write(metrics_to_json(metrics))
         written.append({"path": os.path.abspath(metrics_path)})
 
     if patch_manifest:
         patch_path = os.path.join(case_dir, "mask_patches.json")
+        _notify(progress, 96, "正在写入手工修正记录 mask_patches.json…")
         with open(patch_path, "w", encoding="utf-8") as handle:
             json.dump(patch_manifest, handle, ensure_ascii=False, indent=2)
         written.append({"path": os.path.abspath(patch_path)})
 
     if write_seg and case.has_seg:
         seg_path = write_seg_nifti(case, os.path.join(case_dir, f"{case.case_id}_seg.nii.gz"))
+        _notify(progress, 98, "正在写出修正后的分割标签…")
         written.append({"path": seg_path})
 
+    _notify(progress, 100, f"导出完成：已写出 {len(written)} 个文件")
     return {
         "case_id": case.case_id,
         "output_dir": case_dir,

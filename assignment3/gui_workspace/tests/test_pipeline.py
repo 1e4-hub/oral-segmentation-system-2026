@@ -67,3 +67,16 @@ def test_run_respects_explicit_case_id(case_tmp):
     write_synthetic_case(str(case_tmp), case_id="case001", shape=SMALL)
     case = pipeline.run(str(case_tmp), case_id="named_case")
     assert case.case_id == "named_case"
+
+
+def test_run_can_explicitly_load_image_only_for_preprocessing(case_tmp):
+    """纯影像默认仍拒绝展示；显式 require_seg=False 时应可读并交给 P2/P3。"""
+    write_synthetic_case(str(case_tmp), case_id="case001", shape=SMALL)
+    (case_tmp / "case001_seg.nii.gz").unlink()
+    case = pipeline.run(
+        str(case_tmp), case_id="case001", require_seg=False, compute_metrics_now=False
+    )
+    assert case.case_id == "case001"
+    assert case.shape == SMALL
+    assert not case.has_seg
+    assert case.metrics == {}

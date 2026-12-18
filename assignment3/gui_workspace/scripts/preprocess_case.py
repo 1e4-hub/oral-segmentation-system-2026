@@ -14,6 +14,9 @@ r"""P2 命令行：覆盖率判定 → 重采样 0.30 mm → 强度归一化，�
     # 只看覆盖率判定，不写文件
     .\.venv\Scripts\python.exe scripts\preprocess_case.py --case-dir data\demo001 --dry-run
 
+    # 未分割的纯影像病例或 DICOM 序列（标签可选）：同样可生成 P3 所需的原始强度 NIfTI
+    .\.venv\Scripts\python.exe scripts\preprocess_case.py --case-dir data\raw_case --out-dir output\raw_case_preprocessed
+
 退出码：0 = 预处理完成且覆盖率判定"充分"；3 = 完成但判定"不充分"（需重扫）；
        2 = 输入或配置错误。
 """
@@ -35,8 +38,15 @@ from oral_segmentation import loader, pipeline, preprocess  # noqa: E402
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case-dir", required=True, help="病例目录（含 {case_id}_seg.nii.gz 也可）")
+    parser.add_argument(
+        "--case-dir",
+        required=True,
+        help="病例目录：纯影像 NIfTI 或 DICOM 序列均可；有分割标签时一并重采样",
+    )
     parser.add_argument("--case-id", help="显式 ASCII 病例代号")
+    parser.add_argument(
+        "--series-index", type=int, default=0, help="DICOM 多序列时选择第几个（默认 0）"
+    )
     parser.add_argument(
         "--out-dir",
         default=None,
@@ -56,7 +66,13 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        case = pipeline.run(args.case_dir, case_id=args.case_id, compute_metrics_now=False)
+        case = pipeline.run(
+            args.case_dir,
+            case_id=args.case_id,
+            require_seg=False,
+            compute_metrics_now=False,
+            series_index=args.series_index,
+        )
         config = preprocess.default_config(plans_path=args.plans, config_path=args.config)
         # 默认按病例代号分目录，避免不同病例的产物混在一起
         out_dir = args.out_dir or os.path.join(

@@ -10,11 +10,13 @@
 from __future__ import annotations
 
 import time
-from typing import Iterable
+from typing import Callable, Iterable
 
 from . import exporter, extract, metrics as metrics_module
-from .case_model import BACKGROUND, element_key
+from .case_model import BACKGROUND, element_key, label_name
 from .undo import MaskEditor
+
+ProgressCallback = Callable[[int, str], None]
 
 
 class CaseSession:
@@ -79,21 +81,33 @@ class CaseSession:
         self,
         labels: Iterable[int] | None = None,
         force: bool = False,
+        progress: ProgressCallback | None = None,
     ) -> dict:
         """按需计算并缓存逐元素网格（mm）。
 
         版本记账用**计算开始时**的 ``editor.version``：如果计算期间医师又画了一笔，
         缓存就不会自称"最新"，界面会按``meshes_dirty``重新算，避免显示半新半旧的网格。
+
+        允许只补算部分标签（如右键导出单个元素）：当前版本已算过的标签保留在缓存中，
+        未请求的标签保持缺失，之后按需补算；只有计算期间发生编辑时才标记为脏缓存。
+        ``progress(percent, message)`` 可选，覆盖按请求标签逐个提取的阶段（0–100）。
         """
         version_at_start = self.editor.version
-        if force or self.meshes_dirty:
+        if force or self._mesh_version != version_at_start:
             self._meshes = {}
+            self._mesh_version = -1
         wanted = (
             [int(v) for v in labels]
             if labels is not None
             else [int(v) for v in self.case.element_values()]
         )
-        for value in wanted:
+        total = max(1, len(wanted))
+        for index, value in enumerate(wanted):
+            if progress is not None:
+                progress(
+                    int(100 * index / total),
+                    f"正在提取等值面（{index + 1}/{total}）：{label_name(value)}…",
+                )
             if value == BACKGROUND or value in self._meshes:
                 continue
             mesh = extract.mask_to_mesh(
@@ -104,7 +118,10 @@ class CaseSession:
             )
             if mesh is not None:
                 self._meshes[value] = mesh
-        self._mesh_version = version_at_start
+        if self.editor.version == version_at_start:
+            self._mesh_version = version_at_start
+        if progress is not None:
+            progress(100, f"网格提取完成（{len(wanted)} 个元素）")
         return self._meshes
 
     def mesh_for(self, value: int):
@@ -147,19 +164,72 @@ class CaseSession:
         return self.editor.patch_manifest()
 
     # -- 导出（P6）-------------------------------------------------------
-    def export(self, out_dir: str, elements: list[str] | None = None, write_seg: bool = True) -> dict:
-        meshes = self.element_meshes()
+    def export(
+        self,
+        out_dir: str,
+        elements: list[str] | None = None,
+        write_seg: bool = True,
+        progress: ProgressCallback | None = None,
+    ) -> dict:
+        """导出当前病例（全部元素或 ``elements`` 指定的单个/多个元素）。
+
+        ``progress(percent, message)`` 可选（GUI 后台导出用它驱动进度条和取消）：
+        进度覆盖准备 → 提取/复用网格 → 逐元素写出 STL → 逐元素校验 → 写出其余报告/标签。
+        """
+
+        def _emit(percent: float, message: str) -> None:
+            if progress is not None:
+                progress(max(0, min(100, int(round(percent)))), str(message))
+
+        _emit(1, "正在准备导出…")
+        if not self.case.has_seg:
+            raise ValueError("没有可导出的网格：请先确认该病例有分割标签")
+        all_labels = [int(v) for v in self.element_values()]
+        if not all_labels:
+            raise ValueError("没有可导出的网格：请先确认该病例有分割标签")
+        elements = [str(key) for key in elements] if elements is not None else None
+        if elements is not None:
+            if not elements:
+                raise ValueError("没有指定要导出的元素")
+            available = {element_key(value) for value in all_labels}
+            unknown = [key for key in elements if key not in available]
+            if unknown:
+                raise ValueError(
+                    f"病例 {self.case.case_id} 没有这些元素：{unknown}；可用元素：{sorted(available)}"
+                )
+            wanted = set(elements)
+            target_labels = [value for value in all_labels if element_key(value) in wanted]
+        else:
+            target_labels = all_labels
+
+        _emit(3, "正在准备客观测量…")
+        metrics = self.ensure_metrics()
+        _emit(5, "正在准备网格…")
+
+        def _mesh_progress(percent: int, message: str) -> None:
+            _emit(5.0 + float(percent) * 0.50, message)
+
+        meshes = self.element_meshes(
+            target_labels, progress=_mesh_progress if progress is not None else None
+        )
         if not meshes:
             raise ValueError("没有可导出的网格：请先确认该病例有分割标签")
-        return exporter.export_case(
+
+        def _export_progress(percent: int, message: str) -> None:
+            _emit(55.0 + float(percent) * 0.44, message)
+
+        result = exporter.export_case(
             self.case,
             meshes,
             out_dir=out_dir,
-            metrics=self.ensure_metrics(),
+            metrics=metrics,
             patch_manifest=self.patch_manifest(),
             write_seg=write_seg,
             elements=elements,
+            progress=_export_progress if progress is not None else None,
         )
+        _emit(100, f"导出完成：已写出 {len(result['files'])} 个文件")
+        return result
 
     # -- 展示 ------------------------------------------------------------
     def status_text(self) -> str:

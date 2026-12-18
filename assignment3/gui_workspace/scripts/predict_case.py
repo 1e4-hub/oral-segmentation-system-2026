@@ -54,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--low-vram", action="store_true", help="给 nnU-Net 加 --not_on_device，降低显存峰值")
     parser.add_argument("--ext-trainer", help="nnU-Net 外部 trainer 目录；默认使用本 GUI 工作区的 trainers/")
     parser.add_argument("--min-component-voxels", type=int, help="逐牙主连通域保留阈值；默认 500")
+    parser.add_argument("--maxilla-min-voxels", type=int, help="上颌骨最大连通块的最小体素数；默认 10000")
+    parser.add_argument("--canal-left-min-voxels", type=int, help="左牙槽管保留连通块的最小体素数；默认 1000")
     args = parser.parse_args(argv)
     if args.overwrite and not args.out:
         parser.error("--overwrite 只能和显式 --out 一起使用；默认模式自动使用新目录。")
@@ -73,6 +75,10 @@ def main(argv: list[str] | None = None) -> int:
             overrides["nnunet_ext_trainer"] = args.ext_trainer
         if args.min_component_voxels is not None:
             overrides["min_component_voxels"] = args.min_component_voxels
+        if args.maxilla_min_voxels is not None:
+            overrides["maxilla_min_voxels"] = args.maxilla_min_voxels
+        if args.canal_left_min_voxels is not None:
+            overrides["canal_left_min_voxels"] = args.canal_left_min_voxels
         if overrides:
             config = dataclasses.replace(config, **overrides)
         config.validate_runtime()

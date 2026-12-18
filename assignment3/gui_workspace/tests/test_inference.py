@@ -86,7 +86,9 @@ def make_fake_config(case_tmp, **overrides):
         nnunet_results=str(results),
         nnunet_raw=str(root / "raw"),
         nnunet_preprocessed=str(root / "pre"),
-        device="cpu", min_component_voxels=3, **overrides,
+        device="cpu", min_component_voxels=3,
+        maxilla_min_voxels=1, canal_left_min_voxels=1,  # tiny synthetic arrays: keep non-tooth rules testable separately
+        **overrides,
     )
     # Only these weight files need to exist for config validation; fake backend never loads them.
     (results / "Dataset113_ToothFairy2_coarse" / f"{cfg.coarse_trainer}__{cfg.coarse_plans}__{cfg.coarse_config}" / "fold_0").mkdir(parents=True)
@@ -140,7 +142,9 @@ def test_route_preserves_public_baseline_fields():
 
 def test_compose_rules_labels_cleanup_override_and_discard():
     coarse, fine = sample_predictions()
-    unified, stats = compose_unified36(coarse, fine, min_component_voxels=3)
+    unified, stats = compose_unified36(
+        coarse, fine, min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1
+    )
     assert unified.dtype == np.uint8
     assert np.array_equal(unified, expected_unified())
     assert set(int(v) for v in np.unique(unified)) == {0, 1, 2, 3, 32, 33, 34, 35, 36}
@@ -221,6 +225,7 @@ def test_config_from_env_reads_json_and_env_override(case_tmp):
     assert config.nnunet_results == "D:/fake/results"
     assert config.device == "cuda" and config.low_vram is True
     assert config.min_component_voxels == 500  # evaluated rule kept
+    assert config.maxilla_min_voxels == 10000 and config.canal_left_min_voxels == 1000
     assert config.coarse_checkpoint == "checkpoint_best.pth"
     assert config.fine_checkpoint == "checkpoint_final.pth"
 
@@ -287,6 +292,12 @@ def test_predictor_orchestrates_both_models_composes_and_reports(case_tmp, monke
     assert report["output"]["sha256"] == hashlib.sha256(open(result.seg_path, "rb").read()).hexdigest()
     assert report["input"]["shape_zyx"] == list(SHAPE)
     assert report["models"]["composition"]["min_component_voxels"] == 3
+    assert report["models"]["composition"]["maxilla_min_voxels"] == 1
+    assert report["models"]["composition"]["canal_left_min_voxels"] == 1
+    assert report["models"]["composition"]["non_tooth_cleaning"]["33"]["rule"] == "largest_component_if_at_least_min_voxels"
+    assert len(report["models"]["composition"]["rule_fingerprint"]) == 16
+    assert report["composition"]["non_tooth_cleaning"]["34"]["rule"] == "keep_largest_component"
+    assert "non_tooth_fragment_voxels_removed" in report["composition"]
     assert "coarse" in report["timings_seconds"] and "fine" in report["timings_seconds"]
     # progress monotonic and includes stage milestones; GUI callback may repeat heartbeats
     percents = [percent for percent, _ in progress_events]
@@ -488,6 +499,136 @@ def test_pipeline_predict_case_auto_reserves_unique_directories(case_tmp, monkey
     # Existing results are not overwritten by a second run
     assert os.path.isfile(os.path.join(dir1, "case001_seg.nii.gz"))
     assert os.path.isfile(os.path.join(dir2, "case001_seg.nii.gz"))
+
+
+def test_compose_cleans_non_tooth_fragments_after_teeth_overlay():
+    """默认后处理：上颌骨有门槛保留最大块，下颌骨/右牙槽管只留最大块，左牙槽管去小碎片；牙齿不受影响。"""
+    shape = (44, 48, 56)
+    coarse = np.zeros(shape, dtype=np.uint8)
+    fine = np.zeros(shape, dtype=np.uint8)
+    # 上颌骨：主块 22x22x22=10648 >= 10000；另有两个小游离块
+    coarse[0:22, 0:22, 0:22] = 2
+    coarse[32:34, 44:46, 30:32] = 2
+    coarse[43, 47, 55] = 2
+    # 下颌骨：主块 24x20x30=14400 体素 + 两个较大但仍是碎片的游离块（100、40）
+    coarse[0:24, 24:44, 0:30] = 3
+    coarse[30:32, 30:35, 30:40] = 3
+    coarse[38, 0:40, 40:41] = 3
+    # 左牙槽管：两个 ≥1000 的大块（各1200）+ 一个小碎片（810 < 1000），均与骨区域不相交
+    coarse[25:37, 0:10, 34:44] = 4
+    coarse[25:37, 0:10, 46:56] = 4
+    coarse[13:22, 0:10, 36:45] = 4
+    assert int(np.count_nonzero(coarse == 4)) == 1200 + 1200 + 810
+    # 右牙槽管：主块 5x5x5=125 + 两个散点
+    coarse[25:30, 13:18, 46:51] = 5
+    coarse[35, 47, 54] = 5
+    coarse[36, 46, 0] = 5
+    # 牙齿覆盖下颌骨一部分（45 体素）：不应被骨清理影响；孤立牙碎片仍按原规则清理
+    fine[2:5, 28:31, 5:10] = 11
+    fine[42, 47, 54] = 11  # detached single voxel -> removed
+    assert int(np.count_nonzero(fine == 11)) == 46
+
+    unified, stats = compose_unified36(coarse, fine, min_component_voxels=10)
+    clean = stats["non_tooth_cleaning"]
+    assert clean["33"] == {
+        "rule": "keep_largest_component_if_at_least_min_voxels", "min_voxels": 10000,
+        "input_components": 3, "kept_components": 1, "removed_components": 2,
+        "removed_voxels": 8 + 1, "cleared": False,
+    }
+    assert np.count_nonzero(unified == 33) == 22 ** 3
+    # 下颌骨：保留最大块，但细牙覆盖的 45 体素仍归牙 11；其余游离块被删除
+    assert clean["34"]["rule"] == "keep_largest_component" and clean["34"]["min_voxels"] is None
+    assert clean["34"]["input_components"] == 3 and clean["34"]["kept_components"] == 1
+    assert clean["34"]["removed_components"] == 2 and clean["34"]["removed_voxels"] == 100 + 40
+    assert np.count_nonzero(unified == 34) == 24 * 20 * 30 - 45
+    assert np.array_equal(unified[2:5, 28:31, 5:10], np.full((3, 3, 5), 11, np.uint8))
+    assert np.count_nonzero(unified == 11) == 45  # detached island removed; tooth voxels otherwise untouched
+    assert unified[42, 47, 54] == 0
+    # 左牙槽管：保留两个大块，去掉 810 体素小碎片
+    assert clean["35"] == {
+        "rule": "remove_components_smaller_than_min_voxels", "min_voxels": 1000,
+        "input_components": 3, "kept_components": 2, "removed_components": 1,
+        "removed_voxels": 810, "cleared": False,
+    }
+    assert np.count_nonzero(unified == 35) == 2400
+    # 右牙槽管：只留最大块（碎片治理，不代表精度提升）
+    assert clean["36"]["rule"] == "keep_largest_component"
+    assert clean["36"]["input_components"] == 3 and clean["36"]["kept_components"] == 1
+    assert clean["36"]["removed_voxels"] == 2
+    assert np.count_nonzero(unified == 36) == 125
+    assert np.array_equal(unified[25:30, 13:18, 46:51], np.full((5, 5, 5), 36, np.uint8))
+    assert unified[35, 47, 54] == 0 and unified[36, 46, 0] == 0
+    assert stats["non_tooth_fragment_voxels_removed"] == (8 + 1) + (100 + 40) + 810 + 2
+    # 原始预测数组未被修改
+    assert np.count_nonzero(coarse == 2) == 22 ** 3 + 9
+    assert np.count_nonzero(coarse == 3) == 14400 + 100 + 40
+
+
+def test_compose_clears_maxilla_below_gate_and_handles_empty_non_tooth():
+    shape = (20, 20, 22)
+    coarse = np.zeros(shape, dtype=np.uint8)
+    coarse[0:10, 0:10, 0:10] = 2  # 1000 voxels ...
+    coarse[9, 9, 9] = 0  # ... minus one = 999 < 10000 -> cleared entirely
+    coarse[15:16, 15:16, 15:19] = 4  # 4 < 1000 -> canal left cleared
+    fine = np.zeros(shape, dtype=np.uint8)
+    unified, stats = compose_unified36(coarse, fine)
+    assert np.count_nonzero(unified == 33) == 0 and stats["non_tooth_cleaning"]["33"]["cleared"] is True
+    assert stats["non_tooth_cleaning"]["33"]["removed_voxels"] == 999
+    assert np.count_nonzero(unified == 35) == 0 and stats["non_tooth_cleaning"]["35"]["cleared"] is True
+    assert stats["non_tooth_cleaning"]["34"] == {
+        "rule": "keep_largest_component", "min_voxels": None, "input_components": 0,
+        "kept_components": 0, "removed_components": 0, "removed_voxels": 0, "cleared": False,
+    }
+    assert stats["output_present_labels"] == []
+    # gate is >= : exact threshold keeps the component
+    unified2, stats2 = compose_unified36(coarse, fine, maxilla_min_voxels=999)
+    assert np.count_nonzero(unified2 == 33) == 999 and not stats2["non_tooth_cleaning"]["33"]["cleared"]
+    for bad in ({"maxilla_min_voxels": 0}, {"canal_left_min_voxels": 0}, {"maxilla_min_voxels": True}, {"canal_left_min_voxels": 2.5}):
+        with pytest.raises(InferenceError):
+            compose_unified36(coarse, fine, **bad)
+
+
+def test_clean_fine_teeth_matches_reference_on_irregular_shapes():
+    """包围盒快速路径与原始全量连通域实现逐体素/统计一致。"""
+    from oral_segmentation.inference import TOOTH_LABELS, _clean_fine_teeth
+
+    rng = np.random.default_rng(20261218)
+    fine = rng.integers(0, 24, size=(24, 26, 28), dtype=np.uint8)
+    fine[rng.random(fine.shape) < 0.86] = 0
+    for label in (1, 2, 7, 32):
+        fine[3:15, 4:16, 5:17][rng.random((12, 12, 12)) < 0.35] = label  # fragmented noisy blobs
+    for connectivity in (1, 2, 3):
+        got, got_stats = _clean_fine_teeth(fine, 5, connectivity)
+        # 原始实现：全量 mark 每个标签，再只保留最大连通域（无包围盒捷径）
+        from scipy import ndimage
+
+        structure = ndimage.generate_binary_structure(3, connectivity)
+        ref = fine.copy()
+        stats = {"components_removed": 0, "voxels_removed": 0, "labels_cleared": 0}
+        for label in TOOTH_LABELS:
+            mask = fine == label
+            if not mask.any():
+                continue
+            labelled, count = ndimage.label(mask, structure=structure)
+            sizes = np.bincount(labelled.ravel(), minlength=count + 1)
+            sizes[0] = 0
+            largest = int(sizes.argmax())
+            keep = np.zeros(count + 1, dtype=bool)
+            if sizes[largest] >= 5:
+                keep[largest] = True
+            else:
+                stats["labels_cleared"] += 1
+            remove = ~keep
+            remove[0] = False
+            removed_ids = np.flatnonzero(remove)
+            if len(removed_ids) == 0:
+                continue
+            ref[remove[labelled]] = 0
+            stats["components_removed"] += int(len(removed_ids))
+            stats["voxels_removed"] += int(sizes[removed_ids].sum())
+        assert np.array_equal(got, ref)
+        assert got_stats == stats
+    assert int(fine.max()) >= 1  # synthetic input non-trivial
 
 
 def test_compose_default_threshold_matches_evaluated_rule():

@@ -1,7 +1,6 @@
-"""底部面板：客观测量参考（P5）+ 网格校验报告（P6）+ 导出按钮（P8）。
+"""底部面板：客观测量参考 + 网格校验报告 + 导出按钮。
 
-面板常驻免责声明（SSR-4.5）：每条参考都能追到来源，界面右下角不允许出现
-"诊断/治疗建议"类文案。
+面板常驻免责声明：每条参考都能追到来源，界面不允许出现“诊断/治疗建议”类文案。
 """
 
 from __future__ import annotations
@@ -24,9 +23,9 @@ class MetricsPanel(QtWidgets.QWidget):
         super().__init__(parent)
         self.session = None
 
-        self.title = QtWidgets.QLabel("客观测量参考（P5）与可打印性校验（P6）")
+        self.title = QtWidgets.QLabel("客观测量参考与可打印性校验")
         self.title.setStyleSheet("font-weight: 600; color: #e8e8e8;")
-        self.coverage = QtWidgets.QLabel("数据充分性判定（P2/FU2.1）：—")
+        self.coverage = QtWidgets.QLabel("数据充分性判定：—")
         self.coverage.setStyleSheet("color: #c8c8c8;")
         self.coverage.setWordWrap(True)
         self.self_check = QtWidgets.QLabel("质量自检：—")
@@ -79,7 +78,12 @@ class MetricsPanel(QtWidgets.QWidget):
         split.setStretchFactor(1, 1)
 
         self.progress = QtWidgets.QProgressBar()
-        self.progress.setMaximumWidth(240)
+        self.progress.setRange(0, 100)
+        self.progress.setFormat("%p%")
+        self.progress.setTextVisible(True)
+        self.progress.setMinimumWidth(180)
+        self.progress.setMaximumWidth(260)
+        self.progress.setToolTip("后台任务进度（导出、重建网格、预处理与预测实时更新）")
         self.progress.setVisible(False)
         self.status = QtWidgets.QLabel("就绪")
         self.status.setStyleSheet("color: #b9b9b9;")
@@ -157,15 +161,15 @@ class MetricsPanel(QtWidgets.QWidget):
         self.report.setPlainText("\n".join(lines))
 
     def set_coverage(self, coverage: dict | None) -> None:
-        """展示 P2 的数据充分性判定（充分=绿，不充分=橙并列出原因码/缺失区域）。"""
+        """展示预处理的数据充分性判定（充分=绿，不充分=橙并列出原因码/缺失区域）。"""
         if not coverage:
-            self.coverage.setText("数据充分性判定（P2/FU2.1）：—（尚未运行预处理）")
+            self.coverage.setText("数据充分性判定：—（尚未运行预处理）")
             self.coverage.setStyleSheet("color: #c8c8c8;")
             return
         stats = coverage.get("stats", {})
         verdict = coverage.get("verdict", "—")
         text = (
-            f"数据充分性判定（P2/FU2.1）：{verdict}　"
+            f"数据充分性判定：{verdict}　"
             f"覆盖率 {stats.get('coverage', 0.0) * 100:.2f}%"
             f"（阈值 {coverage.get('thresholds', {}).get('coverage_min', 0.95) * 100:.0f}%）"
         )
@@ -181,7 +185,7 @@ class MetricsPanel(QtWidgets.QWidget):
         )
 
     def set_report_text(self, text: str) -> None:
-        """把一段文本写进报告区（网格校验报告与 P2 预处理摘要共用这块地方）。"""
+        """把一段文本写进报告区（网格校验报告与预处理摘要共用这块地方）。"""
         self.report.setPlainText(str(text))
 
     def set_output_dir(self, path: str) -> None:
@@ -192,9 +196,10 @@ class MetricsPanel(QtWidgets.QWidget):
             self.progress.setVisible(False)
             return
         self.progress.setVisible(True)
-        self.progress.setValue(int(percent))
+        self.progress.setValue(max(0, min(100, int(percent))))
         if text:
             self.status.setText(text)
+            self.status.setToolTip(text)
 
     def set_status(self, text: str) -> None:
         self.status.setText(text)

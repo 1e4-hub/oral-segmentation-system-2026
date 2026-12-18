@@ -8,7 +8,12 @@
 3. 每一颗 fine FDI 仅保留最大 6-连通域，最大块 < ``min_component_voxels`` 则清空；
 4. coarse 的 2/3/4/5 重映射为规范 33/34/35/36；cleaned fine 的 1..32 覆盖冲突体素；
    coarse 的合并牙齿标签 1 整体弃用，未被 fine 覆盖处留背景；
-5. 结果以 **uint8 规范 36 类 NIfTI** 落盘，并由现有 P1/GUI 基线作为普通 ``CaseModel`` 载入。
+5. 覆盖完成后再清理非牙结构的孤立碎片（6-连通；只删连通块，不重标其他标签、
+   不做形态学、不改变牙齿、几何或灰度）：下颌骨只保留最大连通块；上颌骨仅当最大
+   连通块 ≥ ``maxilla_min_voxels``（默认 10000 体素）时保留该块，否则清空；左牙槽管
+   删除 < ``canal_left_min_voxels``（默认 1000 体素）的碎片；右牙槽管只保留最大连通块。
+   该后处理只是碎片治理，不提升模型精度，右牙槽管仍不可靠，详见验证报告；
+6. 结果以 **uint8 规范 36 类 NIfTI** 落盘，并由现有 P1/GUI 基线作为普通 ``CaseModel`` 载入。
 
 运行边界
 --------
@@ -44,11 +49,11 @@ from typing import Any, Callable, Mapping
 import numpy as np
 from scipy import ndimage
 
-from . import nifti
+from . import nifti, resources
+from .version import APP_VERSION, INTERFACE_VERSION, PREDICTION_SCHEMA
 
 ProgressCallback = Callable[[int, str], None]
 
-PREDICTION_SCHEMA = "oral-unified36-prediction-v1"
 DEFAULT_CONFIG_RELATIVE_PATH = Path("logs") / "inference.local.json"
 CASE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
@@ -62,7 +67,23 @@ class InferenceError(RuntimeError):
     """推理流程失败（环境、模型、输入、子进程或输出校验）。"""
 
 
-DEFAULT_EXT_TRAINERS_DIR = Path(__file__).resolve().parents[2] / "trainers"
+DEFAULT_EXT_TRAINERS_DIR = resources.resource_path("trainers")
+
+
+def bundled_inference_defaults() -> dict[str, Any]:
+    """冻结发行版自带的推理运行时与权重；源码运行不使用这些默认值。"""
+    runtime_python = resources.bundled_runtime_python()
+    models_root = resources.bundled_models_root()
+    scratch = resources.bundled_scratch_root()
+    return {
+        "nnunet_python": str(runtime_python),
+        "nnunet_results": str(models_root),
+        "nnunet_raw": str(scratch / "raw"),
+        "nnunet_preprocessed": str(scratch / "preprocessed"),
+        "device": "cuda",
+        "step_size": 0.5,
+        "low_vram": False,
+    }
 
 
 class InferenceUnavailable(InferenceError):
@@ -126,6 +147,8 @@ class InferenceConfig:
     fine_checkpoint: str = "checkpoint_final.pth"
 
     min_component_voxels: int = 500
+    maxilla_min_voxels: int = 10000
+    canal_left_min_voxels: int = 1000
 
     def __post_init__(self) -> None:
         for name in (
@@ -138,6 +161,8 @@ class InferenceConfig:
         object.__setattr__(self, "fold", int(self.fold))
         object.__setattr__(self, "step_size", float(self.step_size))
         object.__setattr__(self, "min_component_voxels", int(self.min_component_voxels))
+        object.__setattr__(self, "maxilla_min_voxels", int(self.maxilla_min_voxels))
+        object.__setattr__(self, "canal_left_min_voxels", int(self.canal_left_min_voxels))
         object.__setattr__(self, "coarse_dataset", int(self.coarse_dataset))
         object.__setattr__(self, "fine_dataset", int(self.fine_dataset))
         object.__setattr__(self, "low_vram", _parse_bool(self.low_vram))
@@ -148,17 +173,28 @@ class InferenceConfig:
         environ: Mapping[str, str] | None = None,
         project_root: str | os.PathLike[str] | None = None,
     ) -> "InferenceConfig":
-        """读取本机配置；环境变量优先于本地 JSON，后者优先于内置默认值。
+        """读取运行配置；环境变量优先于用户 JSON，后者优先于内置/随包默认值。
 
-        JSON 默认位置：``<GUI_工作区>/logs/inference.local.json``（已被 .gitignore 排除）。
-        也可用 ``ORAL_SEG_INFERENCE_CONFIG`` 指定其他路径；必需字段为
-        ``nnunet_python`` 与 ``nnunet_results``。路径中的非 ASCII 字符可以放在 JSON/环境变量中。
+        源码运行的 JSON 默认位置：``<GUI_工作区>/logs/inference.local.json``（被 .gitignore 排除）；
+        冻结发行版默认使用随包的 ``runtime/python`` 与 ``models/unified36-coarse-fine-v1.0``，
+        不需要任何外部 Python/nnU-Net 环境；用户 JSON 默认在
+        ``%LOCALAPPDATA%/OralSeg/logs/inference.local.json``（可选），也可用
+        ``ORAL_SEG_INFERENCE_CONFIG`` 指定。显式字段覆盖随包默认，
+        必需字段为 ``nnunet_python`` 与 ``nnunet_results``。
         """
         env = os.environ if environ is None else environ
-        root = Path(project_root) if project_root is not None else Path(__file__).resolve().parents[2]
+        frozen_bundle = project_root is None and resources.is_frozen()
+        if project_root is not None:
+            root = Path(project_root)
+        elif frozen_bundle:
+            root = resources.writable_root()
+        else:
+            root = resources.source_root()
         configured_path = env.get("ORAL_SEG_INFERENCE_CONFIG")
         config_path = Path(configured_path) if configured_path else root / DEFAULT_CONFIG_RELATIVE_PATH
         data: dict[str, Any] = {}
+        if frozen_bundle:
+            data.update(bundled_inference_defaults())
         if configured_path and not config_path.is_file():
             raise InferenceUnavailable(f"ORAL_SEG_INFERENCE_CONFIG 指向的文件不存在：{config_path}")
         if config_path.is_file():
@@ -179,6 +215,8 @@ class InferenceConfig:
             "step_size": "ORAL_SEG_STEP_SIZE",
             "low_vram": "ORAL_SEG_LOW_VRAM",
             "min_component_voxels": "ORAL_SEG_MIN_COMPONENT_VOXELS",
+            "maxilla_min_voxels": "ORAL_SEG_MAXILLA_MIN_VOXELS",
+            "canal_left_min_voxels": "ORAL_SEG_CANAL_LEFT_MIN_VOXELS",
             "nnunet_ext_trainer": "ORAL_SEG_NNUNET_EXT_TRAINER",
         }
         for field_name, env_name in env_names.items():
@@ -282,10 +320,9 @@ class InferenceConfig:
                 raise InferenceUnavailable(f"{label} 目录不存在：{directory}")
         if not (0.0 < self.step_size <= 1.0):
             raise InferenceUnavailable(f"step_size 必须在 (0, 1] 内，当前为 {self.step_size}")
-        if self.min_component_voxels < 1:
-            raise InferenceUnavailable(
-                f"min_component_voxels 必须为正整数，当前为 {self.min_component_voxels}"
-            )
+        for name in ("min_component_voxels", "maxilla_min_voxels", "canal_left_min_voxels"):
+            if int(getattr(self, name)) < 1:
+                raise InferenceUnavailable(f"{name} 必须为正整数，当前为 {getattr(self, name)}")
         if self.fold < 0:
             raise InferenceUnavailable(f"fold 不能为负数，当前为 {self.fold}")
         self.model_dir("coarse")
@@ -333,6 +370,23 @@ def _validate_label_array(array: np.ndarray, allowed: frozenset[int] | range, na
     return values
 
 
+DEFAULT_MAXILLA_MIN_VOXELS = 10000
+DEFAULT_CANAL_LEFT_MIN_VOXELS = 1000
+
+_NON_TOOTH_CLEANING_RULES: dict[int, tuple[str, str | None]] = {
+    33: ("keep_largest_component_if_at_least_min_voxels", "maxilla_min_voxels"),
+    34: ("keep_largest_component", None),
+    35: ("remove_components_smaller_than_min_voxels", "canal_left_min_voxels"),
+    36: ("keep_largest_component", None),
+}
+
+
+def _positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or int(value) != value or int(value) < 1:
+        raise InferenceError(f"{name} 必须为正整数")
+    return int(value)
+
+
 def _clean_fine_teeth(fine: np.ndarray, min_component_voxels: int, connectivity: int = 1) -> tuple[np.ndarray, dict[str, int]]:
     structure = ndimage.generate_binary_structure(3, connectivity)
     cleaned = fine.copy()
@@ -341,7 +395,14 @@ def _clean_fine_teeth(fine: np.ndarray, min_component_voxels: int, connectivity:
         mask = fine == label
         if not mask.any():
             continue
-        labelled, count = ndimage.label(mask, structure=structure)
+        # 只对牙齿的包围盒做连通域标记：盒外全为背景，不改变 6-邻接连通关系，显著降低整例耗时
+        zs = np.flatnonzero(mask.any(axis=(1, 2)))
+        ys = np.flatnonzero(mask.any(axis=(0, 2)))
+        xs = np.flatnonzero(mask.any(axis=(0, 1)))
+        z0, z1 = int(zs[0]), int(zs[-1]) + 1
+        y0, y1 = int(ys[0]), int(ys[-1]) + 1
+        x0, x1 = int(xs[0]), int(xs[-1]) + 1
+        labelled, count = ndimage.label(mask[z0:z1, y0:y1, x0:x1], structure=structure)
         sizes = np.bincount(labelled.ravel(), minlength=count + 1)
         sizes[0] = 0
         largest = int(sizes.argmax())
@@ -356,29 +417,91 @@ def _clean_fine_teeth(fine: np.ndarray, min_component_voxels: int, connectivity:
         if len(removed_ids) == 0:
             continue
         # 该标签的另一连通域仅归零，不重标为别的牙位、不做形态学
-        cleaned[remove[labelled]] = 0
+        cleaned[z0:z1, y0:y1, x0:x1][remove[labelled]] = 0
         stats["components_removed"] += int(len(removed_ids))
         stats["voxels_removed"] += int(sizes[removed_ids].sum())
     return cleaned, stats
+
+
+def _clean_non_tooth_structures(
+    unified: np.ndarray,
+    maxilla_min_voxels: int,
+    canal_left_min_voxels: int,
+    connectivity: int = 1,
+) -> dict[str, dict[str, Any]]:
+    """清理规范 33–36 的孤立连通块（原地修改 ``unified``），返回逐标签统计。
+
+    只把选定连通块归零：牙齿 1–32、其他骨/管类别与背景都不变，不重标标签。
+    """
+    structure = ndimage.generate_binary_structure(3, connectivity)
+    thresholds = {"maxilla_min_voxels": maxilla_min_voxels, "canal_left_min_voxels": canal_left_min_voxels}
+    stats: dict[str, dict[str, Any]] = {}
+    for label in COARSE_TO_CANONICAL36.values():
+        rule, threshold_name = _NON_TOOTH_CLEANING_RULES[label]
+        threshold = thresholds.get(threshold_name) if threshold_name else None
+        entry: dict[str, Any] = {
+            "rule": rule,
+            "min_voxels": threshold,
+            "input_components": 0,
+            "kept_components": 0,
+            "removed_components": 0,
+            "removed_voxels": 0,
+            "cleared": False,
+        }
+        mask = unified == label
+        if not mask.any():
+            stats[str(label)] = entry
+            continue
+        labelled, count = ndimage.label(mask, structure=structure)
+        sizes = np.bincount(labelled.ravel(), minlength=count + 1)
+        sizes[0] = 0
+        keep = np.zeros(count + 1, dtype=bool)
+        if label == 33:
+            largest = int(sizes.argmax())
+            if int(sizes[largest]) >= int(maxilla_min_voxels):
+                keep[largest] = True
+        elif label == 35:
+            keep[sizes >= int(canal_left_min_voxels)] = True
+        else:  # 34 下颌骨、36 右牙槽管：只保留最大连通块
+            keep[int(sizes.argmax())] = True
+        keep[0] = False
+        remove = ~keep
+        remove[0] = False
+        removed_ids = np.flatnonzero(remove)
+        if len(removed_ids):
+            unified[remove[labelled]] = 0
+        kept = int(count - len(removed_ids))
+        entry.update(
+            input_components=int(count),
+            kept_components=kept,
+            removed_components=int(len(removed_ids)),
+            removed_voxels=int(sizes[removed_ids].sum()) if len(removed_ids) else 0,
+            cleared=bool(kept == 0),
+        )
+        stats[str(label)] = entry
+    return stats
 
 
 def compose_unified36(
     coarse: np.ndarray,
     fine: np.ndarray,
     min_component_voxels: int = 500,
+    *,
+    maxilla_min_voxels: int = DEFAULT_MAXILLA_MIN_VOXELS,
+    canal_left_min_voxels: int = DEFAULT_CANAL_LEFT_MIN_VOXELS,
 ) -> tuple[np.ndarray, dict[str, Any]]:
     """将**原始** coarse 0–5 与 fine 0–32 预测合成为规范 36 类 uint8 数组。
 
     纯确定性规则：不重采样、不平滑、不改几何、不学习融合权重。详见模块文档。
     输入数组为 ``(Z, Y, X)``；返回同形状 ``uint8`` 与可 JSON 序列化统计。
     """
-    if isinstance(min_component_voxels, bool) or int(min_component_voxels) != min_component_voxels or min_component_voxels < 1:
-        raise InferenceError("min_component_voxels 必须为正整数")
+    min_voxels = _positive_int(min_component_voxels, "min_component_voxels")
+    maxilla_voxels = _positive_int(maxilla_min_voxels, "maxilla_min_voxels")
+    canal_voxels = _positive_int(canal_left_min_voxels, "canal_left_min_voxels")
     coarse = _validate_label_array(coarse, _COARSE_ALLOWED, "coarse")
     fine = _validate_label_array(fine, _FINE_ALLOWED, "fine")
     if coarse.shape != fine.shape:
         raise InferenceError(f"coarse/fine 预测形状不一致：{coarse.shape} vs {fine.shape}")
-    min_voxels = int(min_component_voxels)
 
     cleaned, cleaning = _clean_fine_teeth(fine, min_voxels)
     cleaned = cleaned.astype(np.uint8, copy=False)
@@ -399,6 +522,8 @@ def compose_unified36(
     overlap_total = int(np.count_nonzero((unified != 0) & fine_mask))
     # cleaned fine 逐牙优先，覆盖与 coarse 非牙冲突的体素
     unified[fine_mask] = cleaned[fine_mask]
+    # 覆盖完成后再清理 33–36 的孤立碎片；只删连通块，不触碰 1–32 牙齿
+    non_tooth_cleaning = _clean_non_tooth_structures(unified, maxilla_voxels, canal_voxels)
 
     coarse_teeth = coarse == 1
     coarse_teeth_total = int(np.count_nonzero(coarse_teeth))
@@ -417,10 +542,35 @@ def compose_unified36(
         "coarse_merged_teeth_uncovered_mapped_to_background_voxels": coarse_teeth_total - coarse_teeth_covered,
         "fine_overrides_coarse_non_tooth_voxels": overlap_total,
         "fine_overrides_coarse_non_tooth_by_canonical_label": overlap_by_target,
+        "non_tooth_cleaning": non_tooth_cleaning,
+        "non_tooth_fragment_voxels_removed": int(
+            sum(item["removed_voxels"] for item in non_tooth_cleaning.values())
+        ),
         "unified_foreground_voxels": int(np.count_nonzero(unified)),
         "output_present_labels": [int(v) for v in np.unique(unified) if int(v) != 0],
     }
     return unified, stats
+
+
+def _composition_rule_fingerprint(cfg: InferenceConfig) -> str:
+    """把实际生效的组合/碎片清理规则序列化为短指纹，随预测报告留档。"""
+    payload = {
+        "rules": "unified36-postproc-2",
+        "connectivity": 1,
+        "fine_tooth_min_component_voxels": int(cfg.min_component_voxels),
+        "maxilla": {
+            "rule": "largest_component_if_at_least_min_voxels",
+            "min_voxels": int(cfg.maxilla_min_voxels),
+        },
+        "mandible": {"rule": "largest_component"},
+        "canal_left": {
+            "rule": "remove_components_smaller_than_min_voxels",
+            "min_voxels": int(cfg.canal_left_min_voxels),
+        },
+        "canal_right": {"rule": "largest_component"},
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()[:16]
 
 
 # --------------------------------------------------------------------------
@@ -541,6 +691,8 @@ class Unified36Predictor:
                 "PYTHONUNBUFFERED": "1",
                 "PYTHONUTF8": "1",
                 "PYTHONIOENCODING": "utf-8",
+                # 推理子进程会导入随包/随仓库的自定义 trainer；不写 __pycache__，避免修改只读安装目录或工作区
+                "PYTHONDONTWRITEBYTECODE": "1",
             }
         )
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -699,6 +851,11 @@ class Unified36Predictor:
 
         report: dict[str, Any] = {
             "schema": PREDICTION_SCHEMA,
+            "generator": {
+                "app_version": APP_VERSION,
+                "interface_version": INTERFACE_VERSION,
+                "frozen": resources.is_frozen(),
+            },
             "case_id": case_id,
             "status": "running",
             "started_at_utc": started_at,
@@ -725,9 +882,18 @@ class Unified36Predictor:
                 },
                 "composition": {
                     "min_component_voxels": cfg.min_component_voxels,
+                    "maxilla_min_voxels": cfg.maxilla_min_voxels,
+                    "canal_left_min_voxels": cfg.canal_left_min_voxels,
                     "connectivity": 6,
                     "fine_overrides_coarse": True,
                     "coarse_merged_teeth_label_1": "discarded (uncovered voxels become background)",
+                    "non_tooth_cleaning": {
+                        "33": {"rule": "largest_component_if_at_least_min_voxels", "min_voxels": cfg.maxilla_min_voxels},
+                        "34": {"rule": "largest_component"},
+                        "35": {"rule": "remove_components_smaller_than_min_voxels", "min_voxels": cfg.canal_left_min_voxels},
+                        "36": {"rule": "largest_component"},
+                    },
+                    "rule_fingerprint": _composition_rule_fingerprint(cfg),
                 },
             },
             "artifacts": {
@@ -742,8 +908,9 @@ class Unified36Predictor:
                 "flags": [],
                 "flag_messages": [],
                 "notes": [
-                    "此结果为 coarse 非牙 + fine 逐牙的离线组合，不是单个端到端 36 类模型。",
-                    "33–36 来自 coarse：上颌骨与左/右牙槽管仅可视化；验证显示上颌骨和右牙槽管明显不可靠。",
+                    "此结果为逐牙模型与颌骨/牙槽管模型的离线组合，不是单个端到端 36 类模型。",
+                    "33–36 来自颌骨/牙槽管分支模型：上颌骨与左/右牙槽管仅作可视化参考；验证显示上颌骨绝对精度不足、右牙槽管明显不可靠。",
+                    "33–36 已做连通域碎片清理：下颌骨、右牙槽管仅保留最大连通块；上颌骨仅保留达到阈值的最大连通块（否则清空）；左牙槽管去掉小于阈值的孤立碎片。清理只减少碎片，不提升诊断精度，右牙槽管清理后的重叠指标反而下降，仍不可用于临床避让。",
                     "逐牙 Dice 因牙位/病例而异，本封装未做临床验证，不能替代医师复核。",
                     "未进行自交/最小壁厚/打印验证；生成文件不等于可打印或可直接用于临床。",
                 ],
@@ -805,7 +972,11 @@ class Unified36Predictor:
                         raise InferenceError(f"{stage} 预测的几何/affine 与输入不一致，拒绝写出。")
 
                 unified, composition = compose_unified36(
-                    coarse_array, fine_array, cfg.min_component_voxels
+                    coarse_array,
+                    fine_array,
+                    cfg.min_component_voxels,
+                    maxilla_min_voxels=cfg.maxilla_min_voxels,
+                    canal_left_min_voxels=cfg.canal_left_min_voxels,
                 )
                 timings["compose"] = round(time.perf_counter() - compose_t0, 3)
 

@@ -65,7 +65,8 @@ def read_nifti(path: str) -> dict:
 
 def derive_case_id(path: str) -> str:
     """从文件名推导 ASCII 病例代号（``case001_0000.nii.gz`` → ``case001``）。"""
-    name = os.path.basename(path)
+    # 同时识别 Windows 与 POSIX 分隔符：Linux 上 os.path.basename 不把反斜杠当分隔符
+    name = str(path).replace("\\", "/").rsplit("/", 1)[-1]
     for suffix in (CHANNEL_SUFFIX, SEG_SUFFIX, ".nii.gz", ".nii"):
         if name.endswith(suffix):
             name = name[: -len(suffix)]
@@ -346,6 +347,7 @@ def load_case_dir(
     case_dir: str,
     case_id: str | None = None,
     strict_labels: bool = False,
+    series_index: int = 0,
 ) -> CaseModel:
     """按病例目录加载：优先 NIfTI，其次 DICOM 序列（影像必需、标签可选）。"""
     files = find_case_files(case_dir, case_id)
@@ -353,6 +355,7 @@ def load_case_dir(
         return load_dicom_dir(
             case_dir,
             case_id=case_id,
+            series_index=series_index,
             seg_path=files.get("seg_path"),
             strict_labels=strict_labels,
         )

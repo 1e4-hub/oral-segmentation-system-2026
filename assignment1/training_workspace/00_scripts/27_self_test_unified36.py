@@ -36,7 +36,7 @@ fine[9, 9, 9] = 2
 fine[0, 9, 0:2] = 3
 fine[3, 3, 3:7] = 4
 fine[1, 1, 1:3] = 4
-u, s = c.compose_arrays(coarse, fine, min_component_voxels=3)
+u, s = c.compose_arrays(coarse, fine, min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1)
 assert u.dtype == np.uint8 and u.shape == shape
 assert set(int(v) for v in np.unique(u)) == {0, 1, 2, 4, 35, 36}, np.unique(u)
 assert np.array_equal(u == 1, fine == 1)
@@ -65,6 +65,33 @@ assert s["fine_overrides_coarse_non_tooth_voxels"] == 6
 assert s["fine_overrides_coarse_non_tooth_by_canonical_label"] == {"33": 3, "34": 3, "35": 0, "36": 0}
 assert s["fine_cleaning"] == {"components_removed": 4, "voxels_removed": 6, "labels_cleared": 1}, s["fine_cleaning"]
 
+# Non-tooth fragment cleanup: maxilla gated largest, mandible/largest, canals by size. Inputs are not mutated.
+coarse2 = np.zeros((30, 30, 40), dtype=np.uint8)
+fine2 = np.zeros_like(coarse2)
+coarse2[0:3, 0:3, 0:3] = 2       # maxilla main 27 vox
+coarse2[5:6, 5:6, 5:6] = 2       # maxilla isolated speck
+coarse2[10:20, 0:2, 0:2] = 3     # mandible main 40 vox
+coarse2[29, 29, 0:3] = 3         # mandible detached island
+coarse2[20:23, 20:23, 20:23] = 4 # left canal component 27 vox
+coarse2[25:27, 25:27, 25:28] = 4 # left canal second component 12 vox
+coarse2[19, 19, 19] = 4          # left canal tiny fragment
+coarse2[1:2, 25:27, 25:27] = 5   # right canal main 4 vox
+coarse2[8, 25, 25] = 5           # right canal detached speck
+u2, s2 = c.compose_arrays(coarse2, fine2, min_component_voxels=500, maxilla_min_voxels=10, canal_left_min_voxels=20)
+assert np.count_nonzero(u2 == 33) == 27 and u2[5, 5, 5] == 0
+assert np.count_nonzero(u2 == 34) == 40 and u2[29, 29, 0] == 0
+assert np.count_nonzero(u2 == 35) == 27 and u2[25, 25, 25] == 0 and u2[19, 19, 19] == 0
+assert np.count_nonzero(u2 == 36) == 4 and u2[8, 25, 25] == 0
+assert s2["non_tooth_cleaning"]["33"]["rule"] == "keep_largest_component_if_at_least_min_voxels"
+assert s2["non_tooth_cleaning"]["34"]["input_components"] == 2 and s2["non_tooth_cleaning"]["34"]["kept_components"] == 1
+assert s2["non_tooth_cleaning"]["35"]["input_components"] == 3 and s2["non_tooth_cleaning"]["35"]["kept_components"] == 1
+assert s2["non_tooth_cleaning"]["36"]["input_components"] == 2 and s2["non_tooth_cleaning"]["36"]["kept_components"] == 1
+assert s2["non_tooth_fragment_voxels_removed"] == 1 + 3 + 13 + 1
+u3, s3 = c.compose_arrays(coarse2, fine2, min_component_voxels=500, maxilla_min_voxels=28, canal_left_min_voxels=20)
+assert np.count_nonzero(u3 == 33) == 0 and s3["non_tooth_cleaning"]["33"]["cleared"] is True
+assert np.count_nonzero(u3 == 34) == 40  # mandible is unaffected by maxilla threshold
+assert np.count_nonzero(coarse2 == 2) == 28 and np.count_nonzero(coarse2 == 5) == 5  # inputs unchanged
+
 for bad_coarse, bad_fine in [(np.array([[[6]]], dtype=np.uint8), np.zeros((1,1,1),np.uint8)), (np.zeros((1,1,1),np.uint8), np.array([[[33]]], dtype=np.uint8))]:
     try:
         c.compose_arrays(bad_coarse, bad_fine); raise AssertionError("invalid labels accepted")
@@ -89,8 +116,8 @@ with tempfile.TemporaryDirectory(prefix="unified36_selftest_") as tmp_root:
         sitk.WriteImage(im, str(path), True)
     write(td/"c.nii.gz", coarse)
     write(td/"f.nii.gz", fine)
-    r1 = c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o1.nii.gz", min_component_voxels=3)
-    r2 = c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o2.nii.gz", min_component_voxels=3)
+    r1 = c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o1.nii.gz", min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1)
+    r2 = c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o2.nii.gz", min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1)
     assert r1["output_file_sha256"] == r2["output_file_sha256"]
     assert r1["output_array_sha256"] == r2["output_array_sha256"]
     im = sitk.ReadImage(str(td/"o1.nii.gz")); geom = c.geometry_signature(im)
@@ -100,11 +127,11 @@ with tempfile.TemporaryDirectory(prefix="unified36_selftest_") as tmp_root:
     assert r1["output_array_sha256"] == __import__("hashlib").sha256(np.ascontiguousarray(u).tobytes()).hexdigest()
     write(td/"c_bad.nii.gz", coarse, shift=0.1)
     try:
-        c.compose_one(td/"c_bad.nii.gz", td/"f.nii.gz", td/"badout.nii.gz", min_component_voxels=3); raise AssertionError("geometry mismatch accepted")
+        c.compose_one(td/"c_bad.nii.gz", td/"f.nii.gz", td/"badout.nii.gz", min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1); raise AssertionError("geometry mismatch accepted")
     except ValueError:
         pass
     try:
-        c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o1.nii.gz", min_component_voxels=3); raise AssertionError("existing output overwritten silently")
+        c.compose_one(td/"c.nii.gz", td/"f.nii.gz", td/"o1.nii.gz", min_component_voxels=3, maxilla_min_voxels=1, canal_left_min_voxels=1); raise AssertionError("existing output overwritten silently")
     except FileExistsError:
         pass
 

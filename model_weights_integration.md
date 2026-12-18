@@ -1,5 +1,10 @@
 # 统一 36 类组合模型权重：接入说明（v1.0）
 
+> **交付版 OralSeg 1.0.0（2026-12-17）**：公开 Release 的这两枚权重已按原始字节随 Windows 交付包
+> `assignment3/gui_workspace/dist/OralSeg-1.0.0-win64/models/unified36-coarse-fine-v1.0/` 分发，并内置独立推理运行时；
+> 使用交付版时无需再配置外部 Python/权重。下文仍适用于源码开发环境的外部 nnU-Net 接入；交付验收见
+> [交付记录](./assignment3/gui_workspace/docs/delivery_v1.0.0.md)。
+
 - 对应 GitHub Release：`coarse-fine-unified36-v1.0`
 - 资产：`unified36-coarse-fine-v1.0.zip` 与 `unified36-coarse-fine-v1.0.zip.sha256`
 - 配套 GUI：`1e4-hub/oral-segmentation-system-2026` 仓库 `6b82177` 或之后版本（P3 封装 v2.1，2026-12-16）。

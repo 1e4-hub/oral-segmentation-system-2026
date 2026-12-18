@@ -14,10 +14,13 @@ from __future__ import annotations
 import os
 import sys
 
-PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(PROJECT_ROOT, "src")
-if SRC not in sys.path:
-    sys.path.insert(0, SRC)
+if not getattr(sys, "frozen", False):
+    PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+    SRC = os.path.join(PROJECT_ROOT, "src")
+    if SRC not in sys.path:
+        sys.path.insert(0, SRC)
+
+os.environ.setdefault("MPLBACKEND", "Agg")
 
 from oral_segmentation.ui.app import main  # noqa: E402
 

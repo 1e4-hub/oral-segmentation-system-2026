@@ -241,3 +241,94 @@ def test_dicom_series_round_trip(case_tmp):
     info = loader.case_info(auto)
     assert info["kind"] == "dicom"
     assert info["shape_zyx"] == list(array.shape)
+
+
+def test_dicom_series_flows_through_pipeline_and_preprocess(case_tmp):
+    """P1 DICOM → 统一 pipeline → P2：纯影像可进入预处理，写出的 raw 几何为目标间距。"""
+    pytest.importorskip("pydicom")
+    from oral_segmentation import nifti, pipeline, preprocess
+
+    array = np.zeros((8, 24, 24), dtype=np.int16)
+    array[2:6, 8:16, 8:16] = 1000
+    series_dir = case_tmp / "dicom_flow"
+    _write_synthetic_dicom_series(str(series_dir), array, (0.5, 0.5, 0.5))
+
+    # 默认仍需标签（沿用已有查看/导出的保护语义）
+    with pytest.raises(pipeline.PipelineUnavailable, match="还没有分割结果"):
+        pipeline.run(str(series_dir), case_id="case_dicom")
+
+    loaded = pipeline.run(
+        str(series_dir), case_id="case_dicom", require_seg=False, compute_metrics_now=False
+    )
+    assert loaded.meta["kind"] == "dicom"
+    assert loaded.shape == array.shape
+    assert not loaded.has_seg
+    assert loaded.spacing == pytest.approx((0.5, 0.5, 0.5), abs=1e-5)
+
+    out_dir = case_tmp / "dicom_preprocessed"
+    new_case, report = preprocess.preprocess_case(loaded, write_dir=str(out_dir))
+    expected_shape = preprocess.compute_new_shape(
+        array.shape, loaded.spacing, (0.3, 0.3, 0.3)
+    )
+    assert new_case.shape == expected_shape
+    assert new_case.spacing == pytest.approx((0.3, 0.3, 0.3), abs=1e-7)
+    raw = nifti.read_nifti(str(out_dir / "case_dicom_0000.nii.gz"))
+    assert raw["array"].shape == expected_shape
+    assert raw["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4)
+    assert np.allclose(np.linalg.norm(raw["affine"][:3, :3], axis=0), [0.3, 0.3, 0.3], atol=1e-5)
+    assert np.allclose(raw["array"], new_case.image)
+
+
+def test_cli_inspect_and_preprocess_accept_dicom_series(case_tmp):
+    """命令行主入口也能直接使用 P1 的 DICOM 序列（无标签）完成检查与 P2。"""
+    pytest.importorskip("pydicom")
+    import json
+    import subprocess
+    import sys
+
+    from oral_segmentation import nifti, preprocess
+
+    array = np.zeros((8, 24, 24), dtype=np.int16)
+    array[2:6, 8:16, 8:16] = 1000
+    series_dir = case_tmp / "dicom_cli"
+    _write_synthetic_dicom_series(str(series_dir), array, (0.5, 0.5, 0.5))
+    gui_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = os.environ.copy()
+    env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"})
+
+    def run(script, *args):
+        return subprocess.run(
+            [sys.executable, os.path.join(gui_root, "scripts", script), *args],
+            cwd=gui_root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+        )
+
+    inspected = run(
+        "inspect_case.py", "--case-dir", str(series_dir), "--case-id", "case_dicom_cli", "--json"
+    )
+    assert inspected.returncode == 0, inspected.stdout + inspected.stderr
+    info = json.loads(inspected.stdout)
+    assert info["kind"] == "dicom" and info["has_seg"] is False
+    assert info["shape_zyx"] == list(array.shape)
+
+    out_dir = case_tmp / "dicom_cli_preprocessed"
+    processed = run(
+        "preprocess_case.py",
+        "--case-dir", str(series_dir),
+        "--case-id", "case_dicom_cli",
+        "--out-dir", str(out_dir),
+        "--json",
+    )
+    assert processed.returncode in (0, 3), processed.stdout + processed.stderr
+    payload = json.loads(processed.stdout)
+    expected_shape = preprocess.compute_new_shape(array.shape, (0.5, 0.5, 0.5), (0.3, 0.3, 0.3))
+    assert payload["resampled"]["new_shape_zyx"] == list(expected_shape)
+    raw = nifti.read_nifti(str(out_dir / "case_dicom_cli_0000.nii.gz"))
+    assert raw["array"].shape == expected_shape
+    assert raw["spacing"] == pytest.approx((0.3, 0.3, 0.3), abs=1e-4)
+    assert np.allclose(np.linalg.norm(raw["affine"][:3, :3], axis=0), [0.3, 0.3, 0.3], atol=1e-5)

@@ -25,7 +25,7 @@ SRC = os.path.join(PROJECT_ROOT, "src")
 if SRC not in sys.path:
     sys.path.insert(0, SRC)
 
-from oral_segmentation import loader, pipeline  # noqa: E402
+from oral_segmentation import loader  # noqa: E402
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,17 +44,23 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         if args.case_dir:
-            files = loader.find_case_files(args.case_dir, args.case_id)
-            if files["kind"] == "dicom":
-                case = loader.load_dicom_dir(
-                    args.case_dir,
-                    case_id=args.case_id,
-                    series_index=args.series_index,
-                    seg_path=args.seg or files.get("seg_path"),
-                )
+            if args.seg:
+                files = loader.find_case_files(args.case_dir, args.case_id)
+                if files["kind"] == "dicom":
+                    case = loader.load_dicom_dir(
+                        args.case_dir,
+                        case_id=args.case_id,
+                        series_index=args.series_index,
+                        seg_path=args.seg,
+                    )
+                else:
+                    case = loader.load_case(
+                        files["image_path"], args.seg, case_id=args.case_id
+                    )
             else:
-                case = pipeline.run(
-                    args.case_dir, case_id=args.case_id, compute_metrics_now=False
+                # 只读基本信息：纯影像（含无标签的 NIfTI / DICOM）也必须可读
+                case = loader.load_case_dir(
+                    args.case_dir, case_id=args.case_id, series_index=args.series_index
                 )
         else:
             case = loader.load_case(args.image, args.seg, case_id=args.case_id)

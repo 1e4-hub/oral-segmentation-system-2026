@@ -1,4 +1,4 @@
-"""P8 左元素树：规范 36 类分元素显隐、体积/三角面统计与医疗边界提示。
+"""左元素树：规范 36 类分元素显隐、体积/三角面统计与医疗边界提示。
 
 按接口约定 v2 §2：逐颗牙各有 FDI 标签（1–32），可分别勾选、定位与导出；
 下颌骨为当前承诺精度类别；上颌骨与左右牙槽管仍"仅可视化、精度未承诺"。
@@ -21,10 +21,12 @@ GROUP_ORDER = ("reliable", "teeth", "visual", "unknown")
 
 
 class ElementTree(QtWidgets.QTreeWidget):
-    """分元素清单。"""
+    """分元素清单。右键元素可单独导出该元素的 STL 模型。"""
 
     visibilityChanged = QtCore.Signal(int, bool)
     elementActivated = QtCore.Signal(int)
+    #: 右键菜单选择“导出该元素模型”后发出规范标签值
+    exportElementRequested = QtCore.Signal(int)
 
     COLUMNS = ("元素", "标签", "状态", "体积 mm³", "三角面", "说明")
 
@@ -41,6 +43,8 @@ class ElementTree(QtWidgets.QTreeWidget):
         self._updating = False
         self.itemChanged.connect(self._on_item_changed)
         self.itemDoubleClicked.connect(self._on_item_double_clicked)
+        self.setContextMenuPolicy(QtCore.Qt.ContextMenuPolicy.CustomContextMenu)
+        self.customContextMenuRequested.connect(self._show_context_menu)
         for index, width in enumerate((150, 52, 60, 96, 84, 260)):
             self.setColumnWidth(index, width)
 
@@ -155,6 +159,32 @@ class ElementTree(QtWidgets.QTreeWidget):
         value = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
         if value is not None:
             self.elementActivated.emit(int(value))
+
+    def _build_export_menu(self, label: int) -> tuple[QtWidgets.QMenu, QtGui.QAction]:
+        menu = QtWidgets.QMenu(self)
+        action = menu.addAction(f"导出「{label_name(label)}」模型（STL）")
+        action.setObjectName("exportElementAction")
+        action.setStatusTip(f"仅导出 {label_name(label)} 的 STL 模型到当前输出目录")
+        return menu, action
+
+    def _exec_menu(self, menu: QtWidgets.QMenu, global_pos: QtCore.QPoint):
+        """弹出右键菜单并返回用户选择的动作（测试可替换此方法避免阻塞事件循环）。"""
+        return menu.exec(global_pos)
+
+    def _show_context_menu(self, pos: QtCore.QPoint) -> None:
+        """元素行右键菜单：只对实际元素行显示单个元素模型导出。"""
+        item = self.itemAt(pos)
+        if item is None or self.session is None or not self.session.case.has_seg:
+            return
+        value = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+        if value is None:  # 分组标题或“无标签”占位行
+            return
+        label = int(value)
+        menu, action = self._build_export_menu(label)
+        chosen = self._exec_menu(menu, self.viewport().mapToGlobal(pos))
+        menu.deleteLater()
+        if chosen is action:
+            self.exportElementRequested.emit(label)
 
     def set_all_checked(self, visible: bool) -> None:
         """批量显隐（供工具栏"全部显示/全部隐藏"）。"""

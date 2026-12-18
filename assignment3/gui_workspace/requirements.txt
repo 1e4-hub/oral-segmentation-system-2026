@@ -20,6 +20,7 @@ scipy>=1.11
 
 # 测试
 pytest>=8.0
+# 交付打包（仅构建环境需要；运行时不需要 PyInstaller）：pyinstaller>=6.10，实际锁定见 requirements.lock.txt
 # 仅测试用：SimpleITK 的 wheel 不支持"写 DICOM 序列"，用它生成合法合成序列，
 # 才能真实验证 P1 的 DICOM 读取路径（不参与运行时）
 pydicom>=3.0

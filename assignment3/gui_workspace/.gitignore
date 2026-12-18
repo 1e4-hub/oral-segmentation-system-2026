@@ -12,3 +12,8 @@ pytest-cache-files-*/
 output/
 logs/
 data/
+
+# PyInstaller / delivery staging (large binaries and model weights; rebuild with packaging/build_release.ps1)
+build/
+dist/
+*.pyz

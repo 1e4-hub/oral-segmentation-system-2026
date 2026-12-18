@@ -41,6 +41,7 @@ import numpy as np
 
 from . import nifti
 from .case_model import CaseModel, element_key, label_name, looks_like_ct_intensity
+from .version import APP_VERSION, INTERFACE_VERSION, PREPROCESS_SCHEMA
 
 #: nnU-Net 各向异性阈值（plans / nnU-Net v2.8.1 默认）
 ANISO_THRESHOLD = 3.0
@@ -168,7 +169,11 @@ def load_plans(path: str) -> dict:
 
 
 def default_config(plans_path: str | None = None, config_path: str | None = None) -> PreprocessConfig:
-    """优先级：显式配置文件 > plans.json > 内置默认。"""
+    """优先级：显式 config 文件 > plans.json > 内置默认。
+
+    GUI 选择 plans.json 时只传 ``plans_path``（见 ``MainWindow._preprocess_config``），
+    避免随仓库的默认 config 覆盖用户选择的模型配方。
+    """
     if config_path:
         return PreprocessConfig.from_json(config_path)
     if plans_path and os.path.isfile(plans_path):
@@ -511,21 +516,50 @@ def _coverage_report(verdict, reasons, missing, stats, config) -> dict:
 # --------------------------------------------------------------------------
 
 
-def _center_aligned_affine(case: CaseModel, new_shape: tuple, new_spacing: tuple) -> np.ndarray:
+def _center_aligned_affine(
+    case: CaseModel,
+    new_shape: tuple,
+    new_spacing: tuple,
+    lower_zyx: tuple = (0, 0, 0),
+    source_shape_zyx: tuple | None = None,
+) -> np.ndarray:
     """按"体积中心对齐"给出重采样后的仿射矩阵。
 
     nnU-Net 的重采样在**索引空间**做（不看 origin），本原型为了让病历几何不丢，
-    约定新网格与原网格的中心重合：``new_origin = old_center - new_extent/2``。
+    约定新网格与原网格（或裁剪子体积）的物理中心重合：
+    ``new_origin = old_center - new_linear @ new_shape_xyz / 2``。
+    新线性部分 = 归一化后的旧旋转 × 新的体素间距，不能沿用旧线性部分（它含旧间距）。
+    ``lower_zyx`` / ``source_shape_zyx`` 指定旧体素索引中的子体积（用于裁剪产物）。
     与切片级重建相比误差 ≤ 半个体素，已在报告中标注。
     """
-    old_affine = nifti.case_affine(case)
-    old_shape = np.asarray(case.shape, dtype=float)
-    old_spacing_xyz = np.array([case.spacing[2], case.spacing[1], case.spacing[0]], dtype=float)
-    new_spacing_xyz = np.array([new_spacing[2], new_spacing[1], new_spacing[0]], dtype=float)
-    old_center = old_affine[:3, 3] + old_affine[:3, :3] @ (old_shape * old_spacing_xyz / 2.0)
-    new_origin = old_center - old_affine[:3, :3] @ (np.asarray(new_shape, dtype=float) * new_spacing_xyz / 2.0)
-    affine = np.array(old_affine, dtype=float, copy=True)
-    affine[:3, 3] = new_origin
+    new_shape = tuple(int(v) for v in new_shape)
+    new_spacing = tuple(float(v) for v in new_spacing)
+    if len(new_shape) != 3 or len(new_spacing) != 3 or any(v <= 0 for v in new_spacing):
+        raise ValueError(f"新网格参数非法：shape={new_shape} spacing={new_spacing}")
+    lower = tuple(int(v) for v in lower_zyx)
+    source_shape = tuple(int(v) for v in (source_shape_zyx or case.shape))
+    if len(lower) != 3 or len(source_shape) != 3:
+        raise ValueError("lower_zyx/source_shape_zyx 必须是三个数 (Z, Y, X)")
+    if any(v < 0 for v in lower) or any(v <= 0 for v in source_shape):
+        raise ValueError(f"子体积参数非法：lower={lower} shape={source_shape}")
+
+    old_affine = np.asarray(nifti.case_affine(case), dtype=float).reshape(4, 4)
+    old_linear = old_affine[:3, :3]
+    scales = np.linalg.norm(old_linear, axis=0)
+    if not np.all(np.isfinite(scales)) or np.any(scales <= 0):
+        raise ValueError(f"原仿射矩阵线性部分非法：{old_linear.tolist()}")
+    rotation = old_linear / scales[None, :]
+
+    lower_xyz = np.asarray(lower[::-1], dtype=float)
+    source_shape_xyz = np.asarray(source_shape[::-1], dtype=float)
+    old_center = old_affine[:3, 3] + old_linear @ (lower_xyz + source_shape_xyz / 2.0)
+
+    spacing_xyz = np.asarray(new_spacing[::-1], dtype=float)
+    shape_xyz = np.asarray(new_shape[::-1], dtype=float)
+    new_linear = rotation * spacing_xyz[None, :]
+    affine = np.eye(4, dtype=float)
+    affine[:3, :3] = new_linear
+    affine[:3, 3] = old_center - new_linear @ (shape_xyz / 2.0)
     return affine
 
 
@@ -573,7 +607,6 @@ def preprocess_case(
     )
     z0, z1, y0, y1, x0, x1 = bbox
     cropped = raw[z0:z1, y0:y1, x0:x1]
-    cropped_seg = None if seg is None else seg[z0:z1, y0:y1, x0:x1]
 
     # -- 2) 归一化（训练口径：在"裁剪后的整个数组"上算 mean/std）----------
     if config.normalize_scope == "cropped":
@@ -625,9 +658,11 @@ def preprocess_case(
         current_spacing=old_spacing, new_spacing=target,
     )
     seg_resampled = None
-    if cropped_seg is not None:
+    if seg is not None:
+        # 返回给 CaseModel / P1 / P3 / P6 的标签必须与影像同形、同物理网格，
+        # 因此标签也在完整重采样网格上重采样；裁剪版训练产物另用自己的仿射。
         seg_resampled, seg_notes = resample_array(
-            cropped_seg, new_shape_cropped, order=config.seg_order, is_seg=True,
+            seg, new_shape_full, order=config.seg_order, is_seg=True,
             order_z=config.order_z, force_separate_z=config.force_separate_z,
             current_spacing=old_spacing, new_spacing=target,
         )
@@ -636,6 +671,13 @@ def preprocess_case(
         warnings.append(resample_notes["warning"])
 
     affine = _center_aligned_affine(case, new_shape_full, target)
+    cropped_affine = _center_aligned_affine(
+        case,
+        new_shape_cropped,
+        target,
+        lower_zyx=(z0, y0, x0),
+        source_shape_zyx=cropped.shape,
+    )
     display_image = full_raw_resampled if display == "raw" else full_norm_resampled
 
     meta = dict(case.meta or {})
@@ -667,19 +709,33 @@ def preprocess_case(
     if warnings:
         meta["warnings"] = list(meta.get("warnings", [])) + warnings
 
+    direction = nifti.direction_from_affine(
+        affine, (float(target[2]), float(target[1]), float(target[0]))
+    )
     new_case = CaseModel(
         case_id=new_id,
         image=np.asarray(display_image, dtype=np.float32),
         spacing=target,
         origin=tuple(float(v) for v in affine[:3, 3]),
-        direction=tuple(float(v) for v in affine[:3, :3].ravel()),
+        direction=direction,
         seg=None if seg_resampled is None else np.asarray(seg_resampled, dtype=np.uint8),
         meta=meta,
         paths=dict(case.paths or {}),
     )
-    new_case.validate()
+    for message in new_case.validate():
+        if message not in warnings:
+            warnings.append(message)
+    if warnings:
+        new_case.meta["warnings"] = list(
+            dict.fromkeys(list(new_case.meta.get("warnings", [])) + warnings)
+        )
 
     report: dict[str, Any] = {
+        "schema": PREPROCESS_SCHEMA,
+        "generator": {
+            "app_version": APP_VERSION,
+            "interface_version": INTERFACE_VERSION,
+        },
         "case_id": new_id,
         "generated_by": "P2 预处理流水线（原型内实现，配方对齐 nnU-Net v2.8.1）",
         "recipe_fingerprint": config.fingerprint(),
@@ -701,7 +757,14 @@ def preprocess_case(
         "normalization": norm_stats,
         "geometry": {
             "affine": [[float(v) for v in row] for row in affine],
-            "convention": "中心对齐（nnU-Net 在索引空间重采样，不看 origin；本原型按中心对齐补回几何）",
+            "cropped_affine": [[float(v) for v in row] for row in cropped_affine],
+            "origin_mm": [float(v) for v in new_case.origin],
+            "direction": list(direction),
+            "spacing_mm_zyx": list(target),
+            "convention": (
+                "中心对齐（nnU-Net 在索引空间重采样，不看 origin；本原型按中心对齐补回几何）；"
+                "完整产物与裁剪产物各自保存仿射，旋转为单位方向、列范数等于目标间距"
+            ),
         },
         "warnings": warnings,
         "elapsed_seconds": round(time.perf_counter() - started, 3),
@@ -723,19 +786,24 @@ def preprocess_case(
 
         if write_cropped_norm:
             cropped_path = os.path.join(write_dir, f"{new_id}_0000_cropped_norm.nii.gz")
-            cropped_affine = _center_aligned_affine(case, new_shape_cropped, target)
             nifti.write_volume(
                 cropped_path, cropped_norm_resampled, affine=cropped_affine, dtype=np.float32
             )
             written.append(
-                {"path": os.path.abspath(cropped_path), "role": "训练口径：裁剪+归一化+重采样"}
+                {
+                    "path": os.path.abspath(cropped_path),
+                    "role": "训练口径：裁剪+归一化+重采样（裁剪网格，独立仿射）",
+                }
             )
 
         if seg_resampled is not None:
             seg_path = os.path.join(write_dir, f"{new_id}_seg.nii.gz")
-            cropped_affine = _center_aligned_affine(case, new_shape_cropped, target)
-            nifti.write_volume(seg_path, np.asarray(seg_resampled, np.uint8), affine=cropped_affine, dtype=np.uint8)
-            written.append({"path": os.path.abspath(seg_path), "role": "重采样后的标签（与训练同网格）"})
+            nifti.write_volume(
+                seg_path, np.asarray(seg_resampled, np.uint8), affine=affine, dtype=np.uint8
+            )
+            written.append(
+                {"path": os.path.abspath(seg_path), "role": "重采样后的标签（完整输出网格，与影像同形同仿射）"}
+            )
 
         report["written"] = written
         new_case.paths.update({entry["role"]: entry["path"] for entry in written})

@@ -11,7 +11,7 @@
 |---|---|---|
 | 读 NIfTI **单文件** | ✅ | `scripts/inspect_case.py --image <file>` |
 | 读 NIfTI **目录** | ✅ | 按接口文档 §4 约定找 `{case_id}_0000.nii.gz`（输入通道）与 `{case_id}_seg.nii.gz` |
-| 读 **DICOM 序列**（可选） | ✅ | `SimpleITK ImageSeriesReader`；多序列可用 `--series-index` 选择；DICOM 一般没有标签 |
+| 读 **DICOM 序列** | ✅ | `SimpleITK ImageSeriesReader`；多序列可用 `--series-index` 选择；DICOM 一般没有标签。已接入统一 `pipeline.run(..., require_seg=False)`、GUI「打开病例文件夹」、`inspect_case.py` 与 `preprocess_case.py` |
 | 基本信息（尺寸/间距/HU 范围） | ✅ | `loader.case_info()`：形状、体素数、spacing、物理尺寸、HU 范围与 p1/p50/p99、方向矩阵、元素清单、来源与后端 |
 | 坏文件**明确报错** | ✅ | 不存在 / 0 字节 / 不是 NIfTI / 被截断 / 非三维 / 影像与标签形状不一致，都会给出含路径与底层原因的报错 |
 | 中文路径 | ✅ | 读写走 nibabel（SimpleITK 的 NIfTI 引擎在 Windows 非 ASCII 路径上会失败，见 `nifti.py` 注释）；DICOM 路径含中文时先暂存到 ASCII 临时目录再读 |
@@ -80,11 +80,19 @@ coarse 权重包里有 nnU-Net 训练时的 `plans.json`（`Dataset113_ToothFair
 
 | 文件 | 内容 | 给谁用 |
 |---|---|---|
-| `{case_id}_0000.nii.gz` | **原始强度** + 0.30 mm 重采样（不归一化） | **交给 `nnUNetPredictor`**（它内部会自己裁剪+归一化+重采样） |
-| `{case_id}_0000_norm.nii.gz` | z-score 归一化 + 0.30 mm（统计量取训练口径） | 自研推理路径；或"让医师看到模型看到的输入" |
-| `{case_id}_0000_cropped_norm.nii.gz` | **训练口径的三件套**：裁剪 + 归一化 + 重采样 | 与 nnU-Net 逐体素比对/复现 |
-| `{case_id}_seg.nii.gz` | 重采样后的标签（与训练同网格） | 复核、量化对比 |
-| `{case_id}_preprocess_report.json` | 覆盖率判定、配方指纹、形状/间距、mean/std、写出清单、警告 | 留痕与追溯 |
+| `{case_id}_0000.nii.gz` | **原始强度** + 完整输出网格重采样到目标间距（不归一化） | **交给 `nnUNetPredictor` / `scripts/predict_case.py --image`**（它内部会自己裁剪+归一化+重采样） |
+| `{case_id}_0000_norm.nii.gz` | z-score 归一化 + 完整输出网格（统计量取训练口径） | 自研推理路径；或"让医师看到模型看到的输入" |
+| `{case_id}_0000_cropped_norm.nii.gz` | **训练口径**：裁剪到非零包围盒 + 归一化 + 重采样；裁剪网格，带独立仿射 | 与 nnU-Net 逐体素比对/复现 |
+| `{case_id}_seg.nii.gz` | 重采样后的标签，位于**完整输出网格**，与 `_0000.nii.gz` 同形同仿射；仅输入有标签时写出 | 复核、量化对比，或与 raw 一起重新打开 |
+| `{case_id}_preprocess_report.json` | 覆盖率判定、配方指纹、形状/间距、完整/裁剪仿射、mean/std、写出清单、警告 | 留痕与追溯 |
+
+**几何约定（2026-12-17 修复）**：
+
+* 输出 `CaseModel` 的 `spacing` 为目标间距（默认 0.30 mm）；`direction` 是原仿射列归一化后的**单位旋转**（保留原方向/负号，不把旧间距混进方向）；报告与 NIfTI 头里的仿射线性部分为 `direction × diag(target_spacing_xyz)`，列范数等于目标间距。
+* 新网格与原网格按中心对齐；原始 NIfTI 非单位方向（如真实 `ToothFairy2F_023` 的 `diag(-1,-1,1)`）会原样保留并触发原型已有的“三视图/网格按轴对齐渲染”提示，这是方向限制而不是缩放错误。
+* `_0000_cropped_norm.nii.gz` 使用裁剪子体积自己的仿射（包围盒在原始物理空间中的位置），不能与完整网格的 `_0000` / `_seg` 混用。
+* 有标签时返回的 `CaseModel.seg` 与落盘 `_seg` 都在完整网格上重采样，和影像同形；零背景、非整卷包围盒不再触发 shape 不一致。
+* 缺标签的纯影像返回 `seg=None`，`report["warnings"]` 与 `meta["warnings"]` 会包含“没有分割标签”等校验提示。
 
 > **双重归一化警告**：`nnUNetPredictor.predict_single_npy_array` 内部会走
 > `PreprocessAdapterFromNpy`（裁剪 + 归一化 + 重采样）。把 `*_norm` 文件喂给它 = 归一化两次，
@@ -107,15 +115,21 @@ coarse 权重包里有 nnU-Net 训练时的 `plans.json`（`Dataset113_ToothFair
 
 # 只判定覆盖率、不写文件
 .\.venv\Scripts\python.exe scripts\preprocess_case.py --case-dir data\demo001 --dry-run
+
+# 未分割的纯影像 NIfTI 或 DICOM 序列目录（标签可选；多序列用 --series-index）
+.\.venv\Scripts\python.exe scripts\preprocess_case.py --case-dir data\raw_case --out-dir output\raw_case_preprocessed
+.\.venv\Scripts\python.exe scripts\inspect_case.py --case-dir data\dicom_case --json
 ```
 
 退出码：`0` 完成且判定"充分"；`3` 完成但判定"不充分"（需按 IF-2 重扫）；`2` 输入/配置错误。
-GUI 里对应「文件 → 预处理（P2…）」或工具栏按钮（Ctrl+P），结果会写进底部面板的报告区。
+GUI「打开病例文件夹」和 `pipeline.run(..., require_seg=False)` 支持纯影像或 DICOM 序列（只读查看/预处理，不能编辑/导出网格）；已有标签的查看/导出入口仍默认 `require_seg=True`，不会把缺标签当成功。
+GUI 里对应「文件 → 预处理（P2…）」或工具栏按钮（Ctrl+P），结果会写进底部面板的报告区。用户在 GUI 选择过 `plans.json` 后，P2 以该模型配方为准，不再被随仓库的默认 `config/preprocess.json` 覆盖。
 
 ### 2.5 与 P3（`inference.py`，已由队友封装）的对接要点
 
-1. **喂原始强度**：P3 把单个 `.nii.gz` 交给 nnU-Net 内部预处理，请用 `{case_id}_0000.nii.gz`；
+1. **喂原始强度**：P3 把单个 `.nii.gz` 交给 nnU-Net 内部预处理，请用 `scripts/preprocess_case.py` 写出的 `{case_id}_0000.nii.gz`（或直接使用原始 NIfTI）；
    **不要喂 `*_norm` 产物**（`{case_id}_0000_norm.nii.gz` / `*_cropped_norm.nii.gz`），否则会双重归一化；
+   纯影像 NIfTI / DICOM 可先经 P2 生成 raw，再用 `scripts/predict_case.py --image <raw>` 预测；GUI 预测入口仍只接受 `.nii.gz`；
 2. **标签语义按 v2 规范 36 类**：coarse 的 `dataset.json` 是 5 类顺序
    （`1=teeth, 2=maxilla, 3=mandible, 4=nerve_left, 5=nerve_right`），与 v2 的 36 类**数值重叠但语义不同**；
    P3 负责把 coarse 5 类与 fine 32 牙位清理/映射/覆盖成规范 36 类，GUI 与 P4–P5 只认规范 36 类；
@@ -131,10 +145,11 @@ GUI 里对应「文件 → 预处理（P2…）」或工具栏按钮（Ctrl+P）
    本实现按统一 order 插值，并在报告里写 `warning`。本仓库数据是 0.3 mm 各向同性，走不到这个分支。
 2. **与 nnU-Net 的逐体素一致性未做端到端比对**：几何与配方一致（间距/形状/插值阶数/统计口径相同），
    但插值实现（skimage 与 nnU-Net 相同）之外没有跑真实病例对照；有真实病例后建议用
-   `*_0000_cropped_norm.nii.gz` 与 nnU-Net 预处理产物做一次逐体素比对。
+   `*_0000_cropped_norm.nii.gz` 与 nnU-Net 预处理产物做一次逐体素比对。裁剪产物 `_seg` 已改为完整网格；若要做训练口径逐体素对照，需要按报告 `cropped.bbox_zyx` 从完整标签裁剪对应区域（当前未额外落盘独立的裁剪标签文件）。
 3. **覆盖率定义**是本模块的提案（见 2.2），CDR 文档未写死；口径需组内确认后统一写进文档。
 4. `CTNormalization` 只是简化实现（按 `hu_reference` 裁剪）；本仓库模型用的是 `ZScoreNormalization`。
 5. DICOM 序列读取只在**合成序列**上验证过（本环境无法写出完整带几何信息的临床 DICOM）；
-   真实口扫/CBCT 的 DICOM 仍需在有数据的机器上复核。
+   真实口扫/CBCT 的 DICOM 仍需在有数据的机器上复核。合成 DICOM 已用于联合 `inspect_case.py` / `preprocess_case.py` / `pipeline.run(require_seg=False)` 的集成测试。
 6. 预处理耗时依赖体数据大小与是否需要重采样：0.3 mm 输入（如本仓库数据）时重采样为恒等操作，
    秒级完成；各向异性大体积会明显变慢（GUI 里走异步线程，不阻塞界面）。
+7. **真实病例复验（2026-12-17，独立容器副本 + 发布权重）**：`ToothFairy2F_023_0000.nii.gz`（274×410×410，约 0.30 mm）经修复后的 `config/preprocess.json` 走 P2（约 20 s）写出 raw：数组与输入原始强度逐体素一致（min/max/mean/std = -1000/3071/-144.916/704.457），raw、norm 与 `_seg` 的仿射与输入原仿射最大绝对差约 2.4e-6 mm；输入真实方向 `diag(-1,-1,1)` 被保留为单位旋转（因此仍带原型轴对齐渲染提示）。随后用发布权重在 RTX 4090 环境运行 `scripts/predict_case.py --image <P2 raw>`：coarse 58.4 s、fine 85.7 s、组合/写出 22.8 s，共 170.9 s，`status=completed`、`flags=[]`；输出 uint8 ZYX `(274,410,410)`、间距 0.30 mm、前景标签 1–36 全部存在、`geometry_preserved_from_input=true`、回读校验通过；P3 最终 seg 的 NIfTI 仿射与**原始输入**最大差同样约 2.4e-6。该验证只覆盖此病例的流程/几何直通，不是精度验收；临床 DICOM 兼容性与 P2 相对 nnU-Net 内部预处理的逐体素差异仍未验收。

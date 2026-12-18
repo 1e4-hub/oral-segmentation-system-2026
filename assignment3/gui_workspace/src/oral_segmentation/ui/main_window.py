@@ -1,9 +1,8 @@
 """主窗口装配：左元素树 / 中三视图 / 右三维网格 / 底部测量与导出。
 
-对应 CDR 文档《原型范围与系统微调》§6 的分层：本文件只做**表现层装配**
-（P7 + P8），重活（载入、提网格、导出）通过 :class:`FunctionWorker` 丢到线程里，
-界面永不卡死；数据一律经 :class:`~oral_segmentation.session.CaseSession`，
-不允许各视图私建数据结构（接口文档 §1）。
+本文件只做表现层装配，重活（载入、提网格、导出）通过 :class:`FunctionWorker`
+丢到线程里，界面永不卡死；数据一律经 :class:`~oral_segmentation.session.CaseSession`，
+不允许各视图私建数据结构。
 """
 
 from __future__ import annotations
@@ -13,8 +12,9 @@ from pathlib import Path
 
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from .. import pipeline, preprocess
-from ..case_model import DISCLAIMER, FOREGROUND_LABELS, label_name
+from .. import pipeline, preprocess, resources
+from ..case_model import DISCLAIMER, FOREGROUND_LABELS, element_key, label_name
+from ..version import APP_VERSION
 from ..undo import AXIS_X, AXIS_Y, AXIS_Z
 from .element_tree import ElementTree
 from .metrics_panel import MetricsPanel
@@ -22,7 +22,8 @@ from .slice_view import MODE_BRUSH, MODE_ERASE, MODE_NAVIGATE, SliceView
 from .view3d import View3D
 from .workers import FunctionWorker
 
-PROJECT_ROOT = Path(__file__).resolve().parents[3]
+#: 源码工作区（兼容旧引用）；冻结发行版中的资源/输出目录请用 resources 模块
+PROJECT_ROOT = resources.source_root()
 
 #: 画笔可选的全部规范前景标签（32 个 FDI 牙位 + 上颌骨/下颌骨/左右牙槽管）
 BRUSH_LABELS: tuple[tuple[int, str], ...] = tuple(
@@ -31,26 +32,27 @@ BRUSH_LABELS: tuple[tuple[int, str], ...] = tuple(
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    """原型主窗口。"""
+    """OralSeg 桌面主窗口。"""
 
     def __init__(self, session=None, output_dir: str | None = None, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("口腔影像识别分割系统 · GUI 原型（P7 + P8）")
+        self.setWindowTitle(f"口腔影像识别分割系统 OralSeg v{APP_VERSION}")
         self.resize(1680, 980)
         self.session = None
         self._worker: FunctionWorker | None = None
         self._busy = False
-        self._last_dir = str(PROJECT_ROOT)
-        self._output_root = output_dir or str(PROJECT_ROOT / "output")
+        self._last_dir = str(Path.home() if resources.is_frozen() else PROJECT_ROOT)
+        self._output_root = output_dir or str(resources.default_output_root())
         self._brush_label = 1
         self._brush_radius = 4
         self._mode = MODE_NAVIGATE
         self._crosshair = (0, 0, 0)
         self._closing_after_worker = False
+        self._silent_errors = False
         self._startup_notice = ""
-        #: 可选：跟随模型权重包的 plans.json（P2 配方来源）
+        #: 可选：跟随模型权重包的 plans.json（预处理配方来源）
         self._plans_path: str | None = None
-        default_config = PROJECT_ROOT / "config" / "preprocess.json"
+        default_config = resources.resource_path("config", "preprocess.json")
         self._config_path: str | None = str(default_config) if default_config.is_file() else None
 
         self._build_ui()
@@ -101,12 +103,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.tree = ElementTree()
         self.tree.visibilityChanged.connect(self._on_visibility)
         self.tree.elementActivated.connect(self._focus_element)
+        self.tree.exportElementRequested.connect(self._export_element)
 
         tree_panel = QtWidgets.QWidget()
         tree_layout = QtWidgets.QVBoxLayout(tree_panel)
         tree_layout.setContentsMargins(6, 6, 6, 6)
         tree_layout.setSpacing(4)
-        tree_title = QtWidgets.QLabel("元素树（P8）")
+        tree_title = QtWidgets.QLabel("元素列表")
         tree_title.setStyleSheet("font-weight: 600; color: #e8e8e8;")
         self.show_all_button = QtWidgets.QPushButton("全部显示")
         self.hide_all_button = QtWidgets.QPushButton("全部隐藏")
@@ -161,7 +164,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.open_dir_action = QtGui.QAction("打开病例文件夹…", self)
         self.open_dir_action.setShortcut(QtGui.QKeySequence("Ctrl+O"))
-        self.open_dir_action.setStatusTip("选择含 {case_id}_0000.nii.gz 与 {case_id}_seg.nii.gz 的目录")
+        self.open_dir_action.setStatusTip(
+            "选择 NIfTI 病例目录或 DICOM 序列目录；分割标签可选，纯影像仅可浏览/预处理"
+        )
         self.open_dir_action.triggered.connect(self._open_case_dir)
 
         self.open_files_action = QtGui.QAction("打开影像 + 标签文件…", self)
@@ -170,7 +175,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.predict_action = QtGui.QAction("用现有模型预测新病例…", self)
         self.predict_action.setStatusTip(
-            "选择已脱敏的单个 .nii.gz，后台运行现有 coarse+fine 流程，生成并载入规范 36 类结果"
+            "选择已脱敏的单个 .nii.gz，后台运行分割模型，生成并载入规范 36 类结果"
         )
         self.predict_action.triggered.connect(self._predict_new_case)
 
@@ -179,7 +184,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.demo_action.setStatusTip("不读任何真实患者数据，用于查看界面与联调")
         self.demo_action.triggered.connect(self.load_demo)
 
-        self.preprocess_action = QtGui.QAction("预处理（P2：覆盖率判定 + 0.30 mm + 归一化）…", self)
+        self.preprocess_action = QtGui.QAction("预处理（覆盖率判定、0.30 mm 重采样与归一化）…", self)
         self.preprocess_action.setShortcut(QtGui.QKeySequence("Ctrl+P"))
         self.preprocess_action.setStatusTip(
             "按训练配方（plans.json）做覆盖率判定、重采样到 0.30 mm 与强度归一化，并写出文件"
@@ -187,7 +192,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.preprocess_action.triggered.connect(self._preprocess)
 
         self.plans_action = QtGui.QAction("选择 nnU-Net plans.json（跟随模型配方）…", self)
-        self.plans_action.setStatusTip("P2 的配方优先从模型权重包的 plans.json 读取，而不是手写默认值")
+        self.plans_action.setStatusTip("预处理配方优先从模型权重包的 plans.json 读取，而不是手写默认值")
         self.plans_action.triggered.connect(self._choose_plans)
 
         self.export_action = QtGui.QAction("导出 STL / 分元素文件…", self)
@@ -268,7 +273,7 @@ class MainWindow(QtWidgets.QMainWindow):
         ):
             view_menu.addAction(action)
 
-        about_action = QtGui.QAction("关于本原型", self)
+        about_action = QtGui.QAction("关于 OralSeg", self)
         about_action.triggered.connect(self._about)
         help_menu.addAction(about_action)
 
@@ -334,13 +339,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_info_box()
         self._update_actions()
         self.setWindowTitle(
-            f"口腔影像识别分割系统 · GUI 原型 v2（规范 36 类）— 病例 {session.case.case_id}"
+            f"口腔影像识别分割系统 OralSeg v{APP_VERSION}（规范 36 类）— 病例 {session.case.case_id}"
         )
         case = session.case
         prediction = case.meta.get("prediction") or {}
         if prediction:
             message = (
-                f"已载入预测病例 {case.case_id}（现有 coarse+fine 离线组合，需人工复核）："
+                f"已载入预测病例 {case.case_id}（两阶段模型组合结果，需人工复核）："
                 f"{session.status_text()}"
             )
             flags = prediction.get("flag_messages") or prediction.get("flags") or []
@@ -360,12 +365,17 @@ class MainWindow(QtWidgets.QMainWindow):
     # ==================================================================
     def _open_case_dir(self) -> None:
         directory = QtWidgets.QFileDialog.getExistingDirectory(
-            self, "选择病例文件夹（建议含 {case_id}_0000.nii.gz 与 {case_id}_seg.nii.gz）", self._last_dir
+            self,
+            "选择病例文件夹（NIfTI 的 {case_id}_0000.nii.gz 或 DICOM 序列；标签可选）",
+            self._last_dir,
         )
         if not directory:
             return
         self._last_dir = directory
-        self._load(lambda: pipeline.run(directory), f"载入病例目录 {directory}")
+        self._load(
+            lambda: pipeline.run(directory, require_seg=False),
+            f"载入病例目录 {directory}",
+        )
 
     def _open_files(self) -> None:
         image_path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -396,7 +406,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _predict_new_case(self) -> None:
         image_path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self,
-            "选择待预测影像（已脱敏的单个 .nii.gz；DICOM 等原始输入由 P1 转换）",
+            "选择待预测影像（已脱敏的单个 .nii.gz；DICOM 序列请通过「打开病例文件夹」导入并预处理）",
             self._last_dir,
             "NIfTI (*.nii.gz)",
         )
@@ -406,7 +416,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.predict_file(image_path)
 
     def predict_file(self, image_path: str, predictor=None) -> FunctionWorker | None:
-        """后台运行现有 coarse+fine 流程，完成后把规范 36 类结果作为普通会话载入。"""
+        """后台运行分割模型，完成后把规范 36 类结果作为普通会话载入。"""
         if self._busy:
             self._set_status("已有任务在执行，请稍候…")
             return None
@@ -420,7 +430,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 progress=progress,
             )
 
-        return self._load(_task, "正在运行现有模型（coarse → fine → 逐牙清理/组合），请稍候…")
+        return self._load(_task, "正在运行分割模型，请稍候…")
 
     def _load(self, fn, label: str) -> FunctionWorker | None:
         def _done(case) -> None:
@@ -430,7 +440,7 @@ class MainWindow(QtWidgets.QMainWindow):
         return self._run_worker(label, fn, _done)
 
     # ==================================================================
-    # P2 预处理（覆盖率判定 → 0.30 mm → 归一化）
+    # 预处理（覆盖率判定 → 0.30 mm 重采样 → 归一化）
     # ==================================================================
     def _choose_plans(self) -> None:
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
@@ -455,6 +465,12 @@ class MainWindow(QtWidgets.QMainWindow):
             f"归一化 {config.normalization}、数据 order={config.data_order}/标签 order={config.seg_order}"
         )
 
+    def _preprocess_config(self) -> preprocess.PreprocessConfig:
+        """用户选过 plans.json 时以模型配方为准；否则用随仓库的阈值/配方配置。"""
+        if self._plans_path:
+            return preprocess.default_config(plans_path=self._plans_path)
+        return preprocess.default_config(config_path=self._config_path)
+
     def _preprocess(self) -> None:
         if self.session is None or self._busy:
             return
@@ -462,11 +478,9 @@ class MainWindow(QtWidgets.QMainWindow):
         out_dir = os.path.join(self._output_root, f"{case.case_id}_preprocessed")
 
         def _fn(progress=None):
-            config = preprocess.default_config(
-                plans_path=self._plans_path, config_path=self._config_path
-            )
+            config = self._preprocess_config()
             if progress:
-                progress(5, "覆盖率判定（FU2.1）…")
+                progress(5, "正在进行覆盖率判定…")
             new_case, report = preprocess.preprocess_case(case, config=config, write_dir=out_dir)
             if progress:
                 progress(95, "整理预处理结果…")
@@ -514,16 +528,16 @@ class MainWindow(QtWidgets.QMainWindow):
             self.metrics_panel.set_report_text("\n".join(lines))
             if coverage["verdict"] == "充分":
                 self._set_status(
-                    f"P2 预处理完成：覆盖率判定【充分】，已写出 "
+                    f"预处理完成：覆盖率判定【充分】，已写出 "
                     f"{len(report.get('written') or [])} 个文件"
                 )
             else:
                 codes = "、".join(str(item.get("code")) for item in coverage.get("reasons", []))
                 self._set_status(
-                    f"P2 预处理完成：覆盖率判定【不充分】（{codes}），建议按 IF-2 提示重扫"
+                    f"预处理完成：覆盖率判定【不充分】（{codes}），建议按报告提示复核影像完整性或重新扫描"
                 )
 
-        self._run_worker("P2 预处理中…", _fn, _done)
+        return self._run_worker("预处理中…", _fn, _done)
 
     # ==================================================================
     # 异步任务
@@ -559,7 +573,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _on_worker_error(self, message: str) -> None:
         self._set_status("任务失败：" + message.splitlines()[0])
         self.metrics_panel.set_status("任务失败")
-        QtWidgets.QMessageBox.critical(self, "任务失败", message)
+        if not self._silent_errors:
+            QtWidgets.QMessageBox.critical(self, "任务失败", message)
 
     def _on_worker_finished(self) -> None:
         self._busy = False
@@ -655,7 +670,7 @@ class MainWindow(QtWidgets.QMainWindow):
             view.canvas.reset_window_level()
         self._set_status("已按影像 1%/99% 分位重置窗宽窗位")
 
-    # -- 剖切（P7 doc 里的"剖切"入口）------------------------------------
+    # -- 剖切显示 ---------------------------------------------------------
     def _sync_clip_range(self) -> None:
         if self.session is None:
             self.clip_slider.setRange(0, 0)
@@ -764,14 +779,44 @@ class MainWindow(QtWidgets.QMainWindow):
         self._output_root = directory
         self.metrics_panel.set_output_dir(self._case_output_dir())
 
-    def _export(self) -> None:
+    def _export(self) -> FunctionWorker | None:
+        """底部按钮 / 文件菜单 / 工具栏 / Ctrl+E：后台导出当前病例全部产物。"""
+        return self._export_elements(None)
+
+    def _export_element(self, label: int) -> FunctionWorker | None:
+        """元素树右键菜单：只后台导出该标签元素的 STL 模型。"""
+        return self._export_elements([element_key(int(label))], label=int(label))
+
+    def _export_elements(self, elements: list[str] | None, label: int | None = None) -> FunctionWorker | None:
+        """所有导出入口共用的异步导出链路（后台线程 + 进度 + 错误反馈）。
+
+        旧实现误把 ``out_dir`` 作为第 4 个位置参数传给只接收 3 个参数的
+        ``_run_worker``，在 Qt 槽内抛 TypeError；windowed exe 无控制台所以完全静默。
+        这里用带 ``progress`` 回调的闭包调用 ``session.export``，由 FunctionWorker
+        自动注入进度/取消回调，并由 ``_run_worker`` 正确接收参数。
+        """
         if self.session is None:
             self._set_status("请先载入病例再导出")
-            return
-        if not self.session.case.has_seg:
+            return None
+        if self._busy:
+            self._set_status("已有任务在执行，请稍候…")
+            return None
+        session = self.session
+        case = session.case
+        if not case.has_seg:
             self._set_status("该病例没有标签，无法导出网格与分元素文件")
-            return
+            return None
         out_dir = self._output_root
+        if elements is not None:
+            target = label_name(label) if label is not None else "、".join(elements)
+            title = "单个元素导出完成"
+            label_text = f"正在导出单个元素：{target}…"
+        else:
+            title = "导出完成"
+            label_text = "导出中：准备写出 STL 与报告…"
+
+        def _task(progress=None):
+            return session.export(out_dir, elements=elements, progress=progress)
 
         def _done(result: dict) -> None:
             self.metrics_panel.set_check_report(result["report"])
@@ -788,9 +833,10 @@ class MainWindow(QtWidgets.QMainWindow):
             if unverified:
                 lines += ["", f"未验证项（不得当作通过）：{unverified}"]
             lines += ["", DISCLAIMER]
-            QtWidgets.QMessageBox.information(self, "导出完成", "\n".join(lines))
+            if not self._silent_errors:
+                QtWidgets.QMessageBox.information(self, title, "\n".join(lines))
 
-        self._run_worker("导出中…", self.session.export, _done, out_dir)
+        return self._run_worker(label_text, _task, _done)
 
     # ==================================================================
     # 状态与提示
@@ -812,13 +858,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 notice
                 + "<b>尚未载入病例</b><br><br>"
                 "快捷键：Ctrl+O 打开病例文件夹 · Ctrl+D 载入合成演示数据<br>"
-                "需要从影像开始？「文件 → 用现有模型预测新病例…」在后台运行已封装的 coarse+fine 流程<br>"
+                "需要从影像开始？「文件 → 用现有模型预测新病例…」会在后台运行分割模型并载入结果<br>"
                 "V 浏览 · B 画笔 · E 橡皮 · Ctrl+Z 撤销 · M 重算网格 · R 重置三维视角 · Ctrl+E 导出<br><br>"
-                "当前接口基线 v2：规范 36 类（0 背景；1–32 逐颗 FDI 牙；33 上颌骨；"
-                "34 下颌骨；35/36 左右牙槽管）<br>"
-                "界面只提供分割、可视化与几何测量：<br>"
-                "逐颗牙可分别选择/导出，精度因牙位而异、并非逐牙临床承诺<br>"
-                "上颌骨、牙槽管仅可视化，精度未承诺；不做病变识别，不给治疗建议"
+                "采用规范 36 类标签：0 背景；1–32 逐颗 FDI 牙；33 上颌骨；"
+                "34 下颌骨；35/36 左右牙槽管<br>"
+                "界面提供分割结果浏览、修正、可视化与几何测量：<br>"
+                "逐颗牙可分别选择/导出，精度因牙位而异，不承诺逐牙临床精度<br>"
+                "上颌骨、牙槽管仅作可视化参考，精度未承诺；不做病变识别，不给治疗建议"
             )
             return
         case = self.session.case
@@ -836,8 +882,8 @@ class MainWindow(QtWidgets.QMainWindow):
                     "但仍须人工复核，不代表精度达标。"
                 )
             prediction_html = (
-                "<div style='color:#9ad0ff'><b>模型预测：</b>现有 coarse+fine 离线组合"
-                "（未经人工修正；33–36 仍来自 coarse，上颌骨/牙槽管不可靠）</div>"
+                "<div style='color:#9ad0ff'><b>模型预测：</b>两阶段模型组合结果（逐牙模型 + 颌骨/牙槽管模型，"
+                "未经人工修正；上颌骨与牙槽管仅作可视化参考，右牙槽管不可靠）</div>"
                 f"<div>{flag_html}</div><br>"
             )
         mode_text = {
@@ -863,7 +909,7 @@ class MainWindow(QtWidgets.QMainWindow):
             f"<table><tr><th align='left'>元素</th><th>体积 mm³</th><th>三角面</th></tr>"
             f"{element_lines}</table>"
             "<br><span style='color:#ffd479'>规范 36 类：逐颗牙独立且可分别导出，但精度因牙位而异；"
-            "上颌骨、牙槽管仅可视化、精度未承诺；本界面不做病变识别，不给治疗建议。</span>"
+            "上颌骨、牙槽管仅作可视化参考、精度未承诺；本界面不做病变识别，不给治疗建议。</span>"
         )
 
     def _update_actions(self) -> None:
@@ -904,13 +950,16 @@ class MainWindow(QtWidgets.QMainWindow):
     def _about(self) -> None:
         QtWidgets.QMessageBox.information(
             self,
-            "关于本原型",
-            "口腔影像识别分割系统 · 桌面 GUI 原型（P7 结果呈现 + P8 交互与流程）\n\n"
-            "· 三视图切片 + 三维网格 + 分元素显隐 + 画笔修正（撤销 ≥20 步）+ 导出\n"
-            "· 数据接口遵循《GUI 接口与文件目录约定》v2（CaseModel、规范 36 类统一输出）\n"
-            "· P3 已封装现有流程：可在文件菜单对已脱敏的单个 .nii.gz 运行 coarse+fine 离线组合"
-            "（需配置外部 nnU-Net 环境），结果仍载入为普通规范 36 类病例\n"
-            "· P2 自定义预处理、DICOM 导入与壁厚/自交验证尚未接入；模型精度以验证报告为准\n\n"
+            "关于 OralSeg",
+            f"口腔影像识别分割系统 OralSeg v{APP_VERSION}\n\n"
+            "· 提供三视图切片、三维网格、分元素显隐、画笔修正、撤销/重做与模型导出\n"
+            "· 采用规范 36 类统一输出：逐颗牙可分别选择与导出，上颌骨、下颌骨与牙槽管分别标注\n"
+            "· 可打开 NIfTI 或 DICOM 序列（标签可选），执行覆盖率判定、0.30 mm 重采样与强度归一化并写出\n"
+            "· 可在「文件 → 用现有模型预测新病例…」对已脱敏的单个 .nii.gz 运行分割，"
+            "结果自动载入为规范 36 类病例\n"
+            "· 预测结果来自逐牙模型与颌骨/牙槽管模型的组合；后处理只清理明显孤立碎片，需人工复核，"
+            "上颌骨与牙槽管仅作可视化参考，模型精度以验证报告为准\n"
+            "· 壁厚与自交验证尚未接入；导出结果为三维模型与几何测量参考\n\n"
             + DISCLAIMER,
         )
 

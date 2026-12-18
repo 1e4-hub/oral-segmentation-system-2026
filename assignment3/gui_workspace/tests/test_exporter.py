@@ -156,3 +156,39 @@ def test_export_from_directory_round_trip(case_tmp):
     result = session.export(str(case_tmp / "out"))
     assert result["report"]["elements"]
     assert os.path.isfile(os.path.join(result["output_dir"], "metrics.json"))
+
+
+def test_export_progress_is_monotonic_and_covers_extraction_stl_and_validation(case_tmp):
+    session = make_session()
+    events: list[tuple[int, str]] = []
+    session.export(str(case_tmp / "progress_out"), progress=lambda p, m: events.append((int(p), m)))
+    percentages = [percent for percent, _ in events]
+    assert percentages == sorted(percentages)
+    assert percentages[0] >= 0 and percentages[-1] == 100 and max(percentages) <= 100
+    texts = [text for _, text in events]
+    assert sum("正在提取等值面" in text for text in texts) == 36
+    assert sum("正在写出 STL" in text for text in texts) == 36
+    assert sum("正在校验网格" in text for text in texts) == 36
+    assert any("check_report.json" in text for text in texts)
+    assert any("metrics.json" in text for text in texts)
+
+
+def test_export_progress_error_path_can_cancel_before_writing(case_tmp):
+    session = make_session()
+    from oral_segmentation.ui.workers import WorkerCancelled
+
+    def cancel(percent, message):
+        if percent >= 5:
+            raise WorkerCancelled("测试取消")
+
+    with pytest.raises(WorkerCancelled):
+        session.export(str(case_tmp / "cancelled_out"), progress=cancel)
+    assert not (case_tmp / "cancelled_out" / "case001" / "mesh" / "tooth_11.stl").exists()
+
+
+def test_export_rejects_unknown_element_with_clear_error(case_tmp):
+    session = make_session()
+    with pytest.raises(ValueError, match="没有这些元素"):
+        session.export(str(case_tmp / "bad_elements"), elements=["tooth_99"])
+    with pytest.raises(ValueError, match="没有指定要导出的元素"):
+        session.export(str(case_tmp / "empty_elements"), elements=[])

@@ -10,7 +10,9 @@
 用户操作与帮助见 [环境与启动](./docs/environment_and_startup.md) 和 [1.0.0 交付与验收记录](./docs/delivery_v1.0.0.md)。
 
 > **1.0.0 交付（2026-12-17 首版；2026-12-18 更新，版本号仍为 1.0.0）**：已用 PyInstaller 打包 Windows 便携目录
-> `dist/OralSeg-1.0.0-win64/`（`OralSeg.exe` 图形界面 + `OralSegCli.exe` 命令行），随包携带独立推理运行时与发布权重，
+> `dist/OralSeg-1.0.0-win64/`（`OralSeg.exe` 图形界面 + `OralSegCli.exe` 命令行），并发布到 GitHub Release
+> [`oralseg-win64-v1.0.0`](https://github.com/1e4-hub/oral-segmentation-system-2026/releases/tag/oralseg-win64-v1.0.0)
+> （因单资产 2 GiB 上限分成 3 个 zip part，合并与校验方法见交付记录 §8.5）。随包携带独立推理运行时与发布权重，
 > 不依赖云容器、已有 Python/venv 或本机 nnU-Net 配置。2026-12-18 修复并重建了全部导出入口（整例 STL、
 > 进度条、元素列表右键单元素导出），加入预测结果孤立碎片后处理并更新全部用户可见帮助/提示文本。版本、构建命令、
 > 实测证据与未验收边界见 [1.0.0 交付与验收记录](./docs/delivery_v1.0.0.md)；交付目录与权重被 `.gitignore` 排除，不进 Git。
